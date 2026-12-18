@@ -141,10 +141,9 @@ object Strings {
     fun themeLight(lang: String) = if (isEn(lang)) "Light" else "فاتح"
     fun themeDark(lang: String) = if (isEn(lang)) "Dark" else "داكن"
     fun enableTracking(lang: String) = if (isEn(lang)) "Enable / Refresh Tracking" else "تفعيل / تحديث التتبع"
-    fun legendNote(lang: String) = if (isEn(lang))
-        "Colors: Green (safe), Blue (approaching limit), Red (above WHO limit)."
-    else
-        "الألوان: أخضر (آمن)، أزرق (اقتراب من الحد)، أحمر (تجاوز الحد الموصى به)."
+    fun legendSafe(lang: String) = if (isEn(lang)) "Safe usage" else "إستعمال امن"
+    fun legendWarn(lang: String) = if (isEn(lang)) "Warning: approaching limit (take a break)" else "إحذر إقتربت من الحد (خذ راحة)"
+    fun legendDanger(lang: String) = if (isEn(lang)) "Exceeded max limit (stop immediately)" else "لقد تجاوزت الحد الاقصى (توقف فورا)"
 }
 
 // ================================================================
@@ -635,7 +634,6 @@ class ChartView(context: Context) : View(context) {
                 canvas.drawRoundRect(rect, dp(5f), dp(5f), paint)
             }
 
-            // إظهار كل التسميات من 0 إلى 23 أسفل المخطط بشكل واضح
             canvas.drawText(points[i].label, cx, height - dp(12f), labelPaint)
         }
 
@@ -668,7 +666,6 @@ class ChartView(context: Context) : View(context) {
         if (selectedIndex in points.indices) {
             val pt = points[selectedIndex]
             val cx = coords[selectedIndex].first.coerceIn(dp(74f), width - dp(74f))
-            // المربع الأسود يعرض زمن الاستعمال بالدقائق فقط بدون رقم الساعة
             val text = pt.detail
             val boxW = maxOf(infoTextPaint.measureText(text) + dp(24f), dp(68f))
             val boxRect = RectF(cx - boxW / 2f, dp(4f), cx + boxW / 2f, dp(27f))
@@ -679,7 +676,7 @@ class ChartView(context: Context) : View(context) {
 }
 
 // ================================================================
-// دائرة نظيفة بدون كتابة داخلها
+// دائرة نظيفة بدون كتابة داخلها + دائرة صغيرة لدليل الألوان
 // ================================================================
 data class RingStat(
     val title: String,
@@ -737,6 +734,27 @@ class RingGaugeView(context: Context) : View(context) {
         if (sweep > 0f) {
             canvas.drawArc(oval, -90f, sweep, false, arcPaint)
         }
+    }
+}
+
+class MiniRingBadgeView(context: Context, private val ringColor: Int) : View(context) {
+    private val d = resources.displayMetrics.density
+    private fun dp(v: Float) = v * d
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(3.5f)
+        color = ringColor
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val size = dp(20f).toInt()
+        setMeasuredDimension(size, size)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val pad = dp(3f)
+        canvas.drawOval(RectF(pad, pad, width - pad, height - pad), paint)
     }
 }
 
@@ -888,7 +906,6 @@ class MainActivity : Activity() {
             swipeStartX = ev.x
             swipeStartY = ev.y
             swipeConsumed = false
-            // منع تبديل الصفحات إذا بدأت اللمسة داخل مربع العرض (المخطط) أو مربع الدوائر (اليوم/الإجمالي/الصوت)
             blockPageSwipe = currentPage == 0 && (
                 isInsideView(if (::chartCard.isInitialized) chartCard else null, ev.rawX, ev.rawY) ||
                 isInsideView(if (::ringsCard.isInitialized) ringsCard else null, ev.rawX, ev.rawY)
@@ -1099,7 +1116,34 @@ class MainActivity : Activity() {
         root.addView(ringsCard)
 
         val footer = card(p, bg = p.soft, border = p.border)
-        footer.addView(tv(11.5f, color = p.muted).apply { text = Strings.legendNote(lang) })
+        val legendItems = listOf(
+            Color.parseColor("#16A34A") to Strings.legendSafe(lang),
+            Color.parseColor("#2563EB") to Strings.legendWarn(lang),
+            Color.parseColor("#DC2626") to Strings.legendDanger(lang)
+        )
+        val legendBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(2), 0, dp(10))
+        }
+        for ((col, label) in legendItems) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(4), 0, dp(4))
+            }
+            row.addView(MiniRingBadgeView(this, col).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply {
+                    marginEnd = dp(10)
+                }
+            })
+            row.addView(tv(12.5f, false, p.text).apply {
+                text = label
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            legendBox.addView(row)
+        }
+        footer.addView(legendBox)
+
         footer.addView(Button(this).apply {
             text = Strings.enableTracking(lang)
             background = GradientDrawable().apply {
