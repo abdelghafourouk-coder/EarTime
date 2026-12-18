@@ -134,7 +134,7 @@ object ThemeManager {
             val id = context.resources.getIdentifier(name, "style", "android")
             if (id != 0) return id
         }
-        return 0
+        return android.R.style.Theme_DeviceDefault_Dialog_NoActionBar
     }
 
     fun pickerThemeRes(context: Context, isDark: Boolean): Int {
@@ -147,7 +147,7 @@ object ThemeManager {
             val id = context.resources.getIdentifier(name, "style", "android")
             if (id != 0) return id
         }
-        return 0
+        return android.R.style.Theme_DeviceDefault_Dialog
     }
 }
 
@@ -163,14 +163,17 @@ object Strings {
     }
     fun noDevices(lang: String) = if (isEn(lang)) "No connected devices" else "لا توجد أجهزة متصلة حالياً"
     fun activeSession(lang: String) = if (isEn(lang)) "Current session" else "مدة الجلسة الحالية"
-    fun fromLabel(lang: String) = if (isEn(lang)) "From" else "من"
-    fun toLabel(lang: String) = if (isEn(lang)) "To" else "إلى"
     fun bars(lang: String) = if (isEn(lang)) "Bars" else "أعمدة"
     fun line(lang: String) = if (isEn(lang)) "Line" else "منحنى"
     fun chartCaption(lang: String) = if (isEn(lang)) "Connected Time" else "وقت الاتصال"
     fun viewPrefix(lang: String) = if (isEn(lang)) "View" else "العرض"
     fun pickViewTitle(lang: String) = if (isEn(lang)) "Choose view mode" else "اختر نمط العرض"
     fun pickCategoryTitle(lang: String) = if (isEn(lang)) "Choose device category" else "اختر تصنيف الجهاز"
+    fun categoryWarning(lang: String) = if (isEn(lang)) {
+        "Note: non-audio categories are excluded from exposure tracking."
+    } else {
+        "ملاحظة: الفئات غير الصوتية تُستثنى من تتبع التعرض السمعي."
+    }
     fun rangeClampedNotice(lang: String, maxDays: Int) = if (isEn(lang)) {
         "Range clamped to $maxDays days for performance."
     } else {
@@ -236,6 +239,9 @@ object Store {
     private const val SAFE_DAILY_HOURS = 2L
     const val MAX_RANGE_DAYS = 730
     private const val DEVICE_SWITCH_GRACE_MS = 15_000L
+    private const val MIN_ACTIVE_RECORD_MS = 60_000L
+    private const val STALE_SESSION_MS = 24L * 3_600_000L
+    private const val MIN_OWNER_AGE_FOR_STALE_CLOSE_MS = 60_000L
 
     private fun p(c: Context) = c.getSharedPreferences("eartime", Context.MODE_PRIVATE)
     private fun sessionsFile(c: Context) = File(c.filesDir, "sessions.csv")
@@ -246,7 +252,7 @@ object Store {
     @Volatile private var cachedClosedSessions: List<LongArray> = emptyList()
     @Volatile private var cachedCombinedSessions: List<LongArray> = emptyList()
     @Volatile private var cachedOpenStart: Long = -1L
-    @Volatile private var cachedOpenBucketMs: Long = -1L
+    @Volatile private var cachedBucket: Long = -1L
     @Volatile private var pendingCategoryFailures: Int = 0
     private val cacheLock = Any()
 
@@ -304,9 +310,12 @@ object Store {
         val s = openStart(c)
         if (s == 0L) return
         val curOwner = openOwnerId(c)
+        val alive = lastAlive(c)
         if (!force && ownerId != null && curOwner.isNotBlank() && curOwner != ownerId) {
-            val staleFromPriorInstance = ownerStartMs > 0L && s < ownerStartMs
-            if (!staleFromPriorInstance) return
+            val ownerMatureEnough = ownerStartMs > 0L && (at - ownerStartMs) >= MIN_OWNER_AGE_FOR_STALE_CLOSE_MS
+            val trulyStale = ownerMatureEnough && s < ownerStartMs &&
+                ((at - s) > STALE_SESSION_MS || (alive > 0L && (at - alive) > 10 * 60_000L))
+            if (!trulyStale) return
         }
         if (at > s) {
             try {
@@ -327,7 +336,7 @@ object Store {
             cachedFileLen = -1L
             cachedFileMod = -1L
             cachedOpenStart = -1L
-            cachedOpenBucketMs = -1L
+            cachedBucket = -1L
         }
     }
 
@@ -355,13 +364,14 @@ object Store {
     fun sessions(c: Context, nowMs: Long = System.currentTimeMillis()): List<LongArray> {
         val f = sessionsFile(c)
         val open = openStart(c)
-        val bucket = if (open > 0L && nowMs > open) (nowMs / 2_000L) else -1L
-        synchronized(cacheLock) {
+        val bucket = nowMs / 2_000L
+        return synchronized(cacheLock) {
             val path = f.absolutePath
             val exists = f.exists()
             val len = if (exists) f.length() else -1L
             val mod = if (exists) f.lastModified() else -1L
-            if (path != cachedFilePath || len != cachedFileLen || mod != cachedFileMod) {
+            val fileChanged = path != cachedFilePath || len != cachedFileLen || mod != cachedFileMod
+            if (fileChanged) {
                 val list = ArrayList<LongArray>()
                 if (exists) {
                     try {
@@ -379,10 +389,11 @@ object Store {
                 cachedFileLen = len
                 cachedFileMod = mod
                 cachedClosedSessions = list
-                cachedOpenStart = -1L
             }
-            if (open != cachedOpenStart || bucket != cachedOpenBucketMs) {
-                cachedCombinedSessions = if (open > 0L && bucket >= 0L) {
+            if (fileChanged || open != cachedOpenStart || bucket != cachedBucket) {
+                cachedOpenStart = open
+                cachedBucket = bucket
+                cachedCombinedSessions = if (open > 0L && nowMs > open) {
                     val out = ArrayList<LongArray>(cachedClosedSessions.size + 1)
                     out.addAll(cachedClosedSessions)
                     out.add(longArrayOf(open, nowMs))
@@ -390,10 +401,8 @@ object Store {
                 } else {
                     cachedClosedSessions
                 }
-                cachedOpenStart = open
-                cachedOpenBucketMs = bucket
             }
-            return cachedCombinedSessions
+            cachedCombinedSessions
         }
     }
 
@@ -415,9 +424,8 @@ object Store {
         val key = "vol_" + dayKey(System.currentTimeMillis())
         val cur = (p(c).getString(key, "0,0,0") ?: "0,0,0").split(",")
         val pct = percent.coerceIn(0, 100)
-        val w = weightMs.coerceAtLeast(1_000L)
-        val weightedSum = (cur.getOrNull(0)?.toLongOrNull() ?: 0L) + pct * w
-        val weightTotal = (cur.getOrNull(1)?.toLongOrNull() ?: 0L) + w
+        val weightedSum = (cur.getOrNull(0)?.toLongOrNull() ?: 0L) + pct * weightMs
+        val weightTotal = (cur.getOrNull(1)?.toLongOrNull() ?: 0L) + weightMs
         val cnt = (cur.getOrNull(2)?.toLongOrNull() ?: 0L) + 1L
         p(c).edit().putString(key, "$weightedSum,$weightTotal,$cnt").apply()
     }
@@ -444,7 +452,7 @@ object Store {
         p(c).getLong("active_ms_" + dayKey(dayStartMs), 0L).coerceAtLeast(0L)
 
     fun hasActiveListeningRecord(c: Context, dayStartMs: Long): Boolean =
-        activeListeningMs(c, dayStartMs) > 0L
+        activeListeningMs(c, dayStartMs) >= MIN_ACTIVE_RECORD_MS
 
     fun rawActiveListeningRangeMs(c: Context, startDay: Long, endDay: Long): Long {
         if (endDay < startDay) return 0L
@@ -468,7 +476,7 @@ object Store {
         val trackingStart = activeTrackingStartDay(c)
         val activeMs = activeListeningMs(c, dayStart)
         return when {
-            activeMs > 0L -> activeMs.coerceAtMost(connMs)
+            activeMs >= MIN_ACTIVE_RECORD_MS -> activeMs.coerceAtMost(connMs)
             trackingStart > 0L && dayStart < trackingStart -> connMs
             trackingStart == 0L -> connMs
             else -> 0L
@@ -709,6 +717,7 @@ class TrackerService : Service() {
         override fun run() {
             if (isDestroyed) return
             Store.heartbeat(this@TrackerService)
+            Store.flushCategoryFailures(this@TrackerService)
             sampleVolume()
             mainHandler.removeCallbacks(this)
             mainHandler.postDelayed(this, 30_000)
@@ -775,8 +784,10 @@ class TrackerService : Service() {
         if (open > 0) {
             val alive = Store.lastAlive(this)
             val now = System.currentTimeMillis()
-            val closeAt = if (alive > open) minOf(alive, now) else open
-            Store.end(this, closeAt, force = true)
+            if (alive > open) {
+                val closeAt = if ((now - alive) > 6 * 3_600_000L) alive else minOf(alive, now)
+                Store.end(this, closeAt, force = true)
+            }
         }
 
         getSystemService(NotificationManager::class.java).createNotificationChannel(
@@ -945,7 +956,7 @@ class BootReceiver : BroadcastReceiver() {
             context
         }
         try {
-            targetContext.startForegroundService(Intent(targetContext, TrackerService::class.java))
+            targetContext.startForegroundService(Intent(context, TrackerService::class.java))
         } catch (_: Exception) {
             try {
                 context.startForegroundService(Intent(context, TrackerService::class.java))
@@ -1001,6 +1012,7 @@ class ChartView(context: Context) : View(context) {
     private var chartLeftPx: Float = dp(16f)
     private var touchOriginX = 0f
     private var touchOriginY = 0f
+    private var horizontalScrollHandedOff = false
 
     fun applyPalette(p: AppPalette) {
         palette = p
@@ -1051,25 +1063,31 @@ class ChartView(context: Context) : View(context) {
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        when (event.action) {
+        when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 touchOriginX = event.x
                 touchOriginY = event.y
-                selectAtX(event.x)
-                return false
-            }
-            MotionEvent.ACTION_MOVE -> {
-                val dx = Math.abs(event.x - touchOriginX)
-                val dy = Math.abs(event.y - touchOriginY)
-                if (dx > dp(14f) && dx > dy * 1.25f) {
-                    parent?.requestDisallowInterceptTouchEvent(false)
-                    return false
-                }
+                horizontalScrollHandedOff = false
                 parent?.requestDisallowInterceptTouchEvent(true)
                 selectAtX(event.x)
                 return true
             }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = Math.abs(event.x - touchOriginX)
+                val dy = Math.abs(event.y - touchOriginY)
+                if (!horizontalScrollHandedOff && dx > dp(16f) && dx > dy * 1.35f) {
+                    horizontalScrollHandedOff = true
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    return false
+                }
+                if (!horizontalScrollHandedOff) {
+                    selectAtX(event.x)
+                    return true
+                }
+                return false
+            }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                horizontalScrollHandedOff = false
                 parent?.requestDisallowInterceptTouchEvent(false)
             }
         }
@@ -1296,11 +1314,14 @@ class MainActivity : Activity() {
     private lateinit var page3Scroll: ScrollView
     private lateinit var pages: List<ScrollView>
     private var uiReady = false
+    private var isPaused = false
 
     // عناصر الصفحة 1
     private lateinit var chartCard: LinearLayout
     private lateinit var ringsCard: LinearLayout
     private lateinit var chartScrollView: HorizontalScrollView
+    private var pendingChartScrollListener: View.OnLayoutChangeListener? = null
+    private var clearChartScrollListenerRunnable: Runnable? = null
     private lateinit var statusTv: TextView
     private lateinit var devicesBox: LinearLayout
     private lateinit var fromBtn: Button
@@ -1318,7 +1339,7 @@ class MainActivity : Activity() {
     private lateinit var scoreTv: TextView
     private lateinit var verdictBadgeTv: TextView
     private var lastBadgeColor: Int = Int.MIN_VALUE
-    private var lastHarshBorderColor: Int = Int.MIN_VALUE
+    private var lastHarshSignature: String = ""
     private lateinit var auditMetricsBox: LinearLayout
     private lateinit var comparisonsBox: LinearLayout
     private lateinit var extremesHeaderTv: TextView
@@ -1366,9 +1387,13 @@ class MainActivity : Activity() {
     private var ringSwipeTriggered = false
     private val tempRect = Rect()
 
+    private val deferredRefresh = Runnable {
+        if (!isPaused && !isAnimatingPage && !isDraggingPage) refresh()
+    }
+
     private val tick = object : Runnable {
         override fun run() {
-            refresh()
+            if (!isPaused && !isAnimatingPage && !isDraggingPage) refresh()
             handler.removeCallbacks(this)
             handler.postDelayed(this, 2000)
         }
@@ -1407,13 +1432,12 @@ class MainActivity : Activity() {
         bg.cornerRadius = dp(12).toFloat()
         bg.setColor(if (active) p.accent else p.soft)
         bg.setStroke(dp(1), if (active) p.accent else p.border)
-        if (btn.background !== bg) btn.background = bg
+        btn.background = bg
         btn.setTextColor(if (active) Color.WHITE else p.text)
         btn.textSize = 13f
         btn.maxLines = 1
         btn.ellipsize = TextUtils.TruncateAt.END
         btn.setPadding(dp(10), dp(10), dp(10), dp(10))
-        btn.invalidate()
     }
 
     private fun isInsideView(view: View?, rawX: Float, rawY: Float): Boolean {
@@ -1470,6 +1494,21 @@ class MainActivity : Activity() {
         }
         isDraggingPage = false
         dragTargetPage = -1
+    }
+
+    private fun scheduleDeferredRefresh() {
+        if (isPaused) return
+        handler.removeCallbacks(deferredRefresh)
+        handler.post(deferredRefresh)
+    }
+
+    private fun clearPendingChartScrollListener() {
+        clearChartScrollListenerRunnable?.let { handler.removeCallbacks(it) }
+        clearChartScrollListenerRunnable = null
+        pendingChartScrollListener?.let {
+            if (::chartView.isInitialized) chartView.removeOnLayoutChangeListener(it)
+        }
+        pendingChartScrollListener = null
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
@@ -1564,7 +1603,7 @@ class MainActivity : Activity() {
                                 val p = ThemeManager.resolve(this, Store.themeMode(this))
                                 updateBottomDots(p, lang)
                                 if (currentPage == 1) lastAuditSignature = ""
-                                refresh()
+                                scheduleDeferredRefresh()
                             }
                             .start()
                     } else {
@@ -1665,7 +1704,7 @@ class MainActivity : Activity() {
             .setInterpolator(interp)
             .withEndAction {
                 isAnimatingPage = false
-                refresh()
+                scheduleDeferredRefresh()
             }
             .start()
     }
@@ -1681,6 +1720,7 @@ class MainActivity : Activity() {
 
     private fun buildAppShell() {
         uiReady = false
+        clearPendingChartScrollListener()
         val lang = Store.lang(this)
         val themeMode = Store.themeMode(this)
         val p = ThemeManager.resolve(this, themeMode)
@@ -1732,7 +1772,7 @@ class MainActivity : Activity() {
         lastHarshReport = ""
         lastSessionLine = ""
         lastBadgeColor = Int.MIN_VALUE
-        lastHarshBorderColor = Int.MIN_VALUE
+        lastHarshSignature = ""
         uiReady = true
         updateBottomDots(p, lang)
         if (!initialRefreshDone) {
@@ -2169,7 +2209,6 @@ class MainActivity : Activity() {
         for (i in 0..2) {
             val active = i == currentPage
             dotDrawables[i]?.setColor(if (active) p.accent else p.border)
-            dotViews[i]?.invalidate()
             dotLabels[i]?.apply {
                 text = titles[i]
                 setTextColor(if (active) p.accent else p.muted)
@@ -2264,6 +2303,10 @@ class MainActivity : Activity() {
         }
         sheet.addView(tv(18f, true, p.text).apply {
             text = "${Strings.pickCategoryTitle(lang)} — $deviceName"
+            setPadding(0, 0, 0, dp(4))
+        })
+        sheet.addView(tv(12.5f, false, p.muted).apply {
+            text = Strings.categoryWarning(lang)
             setPadding(0, 0, 0, dp(10))
         })
 
@@ -2395,12 +2438,17 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        isPaused = false
         handler.removeCallbacks(tick)
         handler.post(tick)
     }
 
     override fun onPause() {
+        isPaused = true
         handler.removeCallbacks(tick)
+        handler.removeCallbacks(deferredRefresh)
+        clearPendingChartScrollListener()
+        Store.flushCategoryFailures(this)
         super.onPause()
     }
 
@@ -2474,7 +2522,7 @@ class MainActivity : Activity() {
     }
 
     private fun refresh() {
-        if (!uiReady) return
+        if (!uiReady || isPaused) return
         val lang = Store.lang(this)
         val themeMode = Store.themeMode(this)
         val p = ThemeManager.resolve(this, themeMode)
@@ -2507,8 +2555,8 @@ class MainActivity : Activity() {
         val startDay = Store.rangeStartDay(this)
         val endDay = Store.rangeEndDay(this)
         val anchoredToToday = Store.isRangeAnchoredToToday(this)
-        fromBtn.text = "${Strings.fromLabel(lang)}: ${dateFmt.format(Date(startDay))}"
-        toBtn.text = "${Strings.toLabel(lang)}: ${dateFmt.format(Date(endDay))}"
+        fromBtn.text = "📅 ${dateFmt.format(Date(startDay))}"
+        toBtn.text = "📅 ${dateFmt.format(Date(endDay))}"
         stylePillButton(fromBtn, false, p)
         stylePillButton(toBtn, false, p)
 
@@ -2614,11 +2662,29 @@ class MainActivity : Activity() {
 
         chartView.setData(points, chartType)
         if (shouldScrollToEnd) {
-            chartScrollView.post {
-                chartView.post {
-                    chartScrollView.scrollTo(chartView.width, 0)
+            clearPendingChartScrollListener()
+            val listener = object : View.OnLayoutChangeListener {
+                override fun onLayoutChange(
+                    v: View, left: Int, top: Int, right: Int, bottom: Int,
+                    oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int
+                ) {
+                    clearPendingChartScrollListener()
+                    chartScrollView.scrollTo((right - left).coerceAtLeast(0), 0)
                 }
             }
+            pendingChartScrollListener = listener
+            chartView.addOnLayoutChangeListener(listener)
+            chartView.post {
+                if (!isPaused) chartScrollView.scrollTo(chartView.width, 0)
+            }
+            val cleanup = Runnable {
+                if (pendingChartScrollListener === listener) {
+                    chartView.removeOnLayoutChangeListener(listener)
+                    pendingChartScrollListener = null
+                }
+            }
+            clearChartScrollListenerRunnable = cleanup
+            handler.postDelayed(cleanup, 1_500L)
         }
 
         val daysSinceInstall = Store.calendarDayCount(installDay, today)
@@ -2656,11 +2722,12 @@ class MainActivity : Activity() {
         applyRing(ringItems[ringIndex])
         styleRingButtons(p)
 
-        val budgetDays = minOf(dayCount, daysSinceInstall).coerceAtLeast(1)
+        val targetBudgetDays = minOf(dayCount, daysSinceInstall).coerceAtLeast(1)
         val budgetStart = Calendar.getInstance().apply {
             timeInMillis = endDay
-            add(Calendar.DAY_OF_YEAR, -(budgetDays - 1))
+            add(Calendar.DAY_OF_YEAR, -(targetBudgetDays - 1))
         }.timeInMillis.coerceAtLeast(installDay)
+        val budgetDays = Store.calendarDayCount(budgetStart, endDay).coerceAtLeast(1)
         val budgetEffectiveMs = Store.effectiveRangeMs(this, list, budgetStart, endDay, now)
         val safeBudgetMs = budgetDays * Store.safeDailyBudgetMs()
         val doseRatioPct = if (safeBudgetMs > 0L) ((budgetEffectiveMs * 100.0) / safeBudgetMs).toInt().coerceAtLeast(0) else 0
@@ -2785,7 +2852,7 @@ class MainActivity : Activity() {
     }
 
     private fun renderAuditPage(a: AnalyticsSummary, p: AppPalette, lang: String) {
-        val sig = "$lang|${p.isDark}|${a.safetyScore}|${a.verdictCode}|" +
+        val sig = "$lang|${p.isDark}|${p.soft}|${p.border}|${a.safetyScore}|${a.verdictCode}|" +
             "${a.activeRatioText}|${a.doseRatioText}|${a.volDeltaText}|${a.avgDailyText}|${a.burnRateText}|" +
             "${a.peakLabel}|${a.overDaysText}|${a.comparisons}|${a.showExtremes}|${a.bestDayText}|${a.worstDayText}"
 
@@ -2798,7 +2865,6 @@ class MainActivity : Activity() {
         if (a.verdictColor != lastBadgeColor) {
             lastBadgeColor = a.verdictColor
             (verdictBadgeTv.background as? GradientDrawable)?.setColor(a.verdictColor)
-            verdictBadgeTv.invalidate()
         }
 
         if (sig != lastAuditSignature) {
@@ -2927,13 +2993,13 @@ class MainActivity : Activity() {
             lastHarshReport = a.harshReport
             harshReportTv.text = a.harshReport
         }
-        if (a.verdictColor != lastHarshBorderColor) {
-            lastHarshBorderColor = a.verdictColor
+        val harshSig = "${p.isDark}|${p.soft}|${a.verdictColor}"
+        if (harshSig != lastHarshSignature) {
+            lastHarshSignature = harshSig
             (harshReportTv.background as? GradientDrawable)?.apply {
                 setColor(p.soft)
                 setStroke(dp(2), a.verdictColor)
             }
-            harshReportTv.invalidate()
         }
     }
 
