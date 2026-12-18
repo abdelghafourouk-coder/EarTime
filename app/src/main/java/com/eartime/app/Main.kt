@@ -37,6 +37,7 @@ import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
@@ -130,7 +131,7 @@ object Strings {
     fun ringTodayTitle(lang: String) = if (isEn(lang)) "Today (24h)" else "اليوم (24 ساعة)"
     fun ringTotalTitle(lang: String) = if (isEn(lang)) "Total Since Install" else "الإجمالي منذ التحميل"
     fun ringVolTitle(lang: String) = if (isEn(lang)) "Average Volume" else "متوسط الصوت"
-    fun pageRings(lang: String) = if (isEn(lang)) "Rings" else "الدوائر"
+    fun pageRings(lang: String) = if (isEn(lang)) "Home" else "الرئيسية"
     fun pageAnalytics(lang: String) = if (isEn(lang)) "Audit" else "التحليل"
     fun pageSettings(lang: String) = if (isEn(lang)) "Interface" else "الواجهة"
     fun languageTitle(lang: String) = if (isEn(lang)) "Language" else "اللغة"
@@ -244,20 +245,40 @@ object Store {
         set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
     }.timeInMillis
 
+    fun isRangeAnchoredToToday(c: Context): Boolean =
+        p(c).getBoolean("range_anchored_to_today", true)
+
+    fun computedStartForMode(today: Long, mode: String): Long = Calendar.getInstance().apply {
+        timeInMillis = today
+        when (mode) {
+            "weekly" -> add(Calendar.DAY_OF_YEAR, -6)
+            "monthly" -> add(Calendar.DAY_OF_YEAR, -29)
+            "yearly" -> add(Calendar.MONTH, -11)
+        }
+    }.timeInMillis
+
     fun rangeStartDay(c: Context): Long {
+        val today = todayStart()
+        if (isRangeAnchoredToToday(c)) return computedStartForMode(today, viewMode(c))
         val saved = p(c).getLong("range_start", 0L)
-        return if (saved > 0L) saved else todayStart()
+        return if (saved > 0L) saved else today
     }
 
     fun rangeEndDay(c: Context): Long {
+        val today = todayStart()
+        if (isRangeAnchoredToToday(c)) return today
         val saved = p(c).getLong("range_end", 0L)
-        return if (saved > 0L) saved else todayStart()
+        return if (saved > 0L) saved else today
     }
 
-    fun setRange(c: Context, startDay: Long, endDay: Long) {
+    fun setRange(c: Context, startDay: Long, endDay: Long, anchoredToToday: Boolean = false) {
         val a = minOf(startDay, endDay)
         val b = maxOf(startDay, endDay)
-        p(c).edit().putLong("range_start", a).putLong("range_end", b).apply()
+        p(c).edit()
+            .putLong("range_start", a)
+            .putLong("range_end", b)
+            .putBoolean("range_anchored_to_today", anchoredToToday)
+            .apply()
     }
 
     fun viewMode(c: Context): String = p(c).getString("view_mode", "daily") ?: "daily"
@@ -271,6 +292,9 @@ object Store {
 
     fun themeMode(c: Context): String = p(c).getString("theme_mode", "auto") ?: "auto"
     fun setThemeMode(c: Context, m: String) = p(c).edit().putString("theme_mode", m).apply()
+
+    fun currentPage(c: Context): Int = p(c).getInt("current_page", 0).coerceIn(0, 2)
+    fun setCurrentPage(c: Context, idx: Int) = p(c).edit().putInt("current_page", idx.coerceIn(0, 2)).apply()
 }
 
 // ================================================================
@@ -693,7 +717,7 @@ class RingGaugeView(context: Context) : View(context) {
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
-        setMeasuredDimension(w, dp(176f).toInt())
+        setMeasuredDimension(w, dp(180f).toInt())
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -703,7 +727,7 @@ class RingGaugeView(context: Context) : View(context) {
         trackPaint.strokeWidth = stroke
         arcPaint.strokeWidth = stroke
 
-        val radius = dp(64f)
+        val radius = dp(66f)
         val cx = width / 2f
         val cy = height / 2f
         val oval = RectF(cx - radius, cy - radius, cx + radius, cy + radius)
@@ -717,7 +741,7 @@ class RingGaugeView(context: Context) : View(context) {
 }
 
 // ================================================================
-// نظام 3 صفحات متكامل: (1) الدوائر (2) التحليل الصارم (3) الواجهة
+// بيانات التحليل الصارم
 // ================================================================
 data class AnalyticsSummary(
     val safetyScore: Int,
@@ -732,435 +756,77 @@ data class AnalyticsSummary(
     val harshReport: String
 )
 
-class ThreePageHubView(
-    context: Context,
-    private val onLangChange: (String) -> Unit,
-    private val onThemeChange: (String) -> Unit
-) : LinearLayout(context) {
-
-    private val d = resources.displayMetrics.density
-    private fun dp(v: Int) = (v * d).toInt()
-
-    private var pageIndex = 0
-    private var ringIndex = 0
-    private var ringItems: List<RingStat> = emptyList()
-    private var palette: AppPalette = ThemeManager.resolve(context, "auto")
-    private var lang: String = "ar"
-    private var themeMode: String = "auto"
-
-    private val page1Box = LinearLayout(context)
-    private val page2Box = LinearLayout(context)
-    private val page3Box = LinearLayout(context)
-
-    // صفحة 1
-    private val ringTitleTv = TextView(context)
-    private val ringValueTv = TextView(context)
-    private val ringGauge = RingGaugeView(context)
-    private val ringSwitchRow = LinearLayout(context)
-    private val ringBtns = ArrayList<Button>(3)
-
-    // صفحة 2
-    private val scoreTv = TextView(context)
-    private val statusBadgeTv = TextView(context)
-    private val metricsGrid = LinearLayout(context)
-    private val tipTv = TextView(context)
-
-    // صفحة 3
-    private val langTitleTv = TextView(context)
-    private val langArBtn = Button(context)
-    private val langEnBtn = Button(context)
-    private val themeTitleTv = TextView(context)
-    private val themeAutoBtn = Button(context)
-    private val themeLightBtn = Button(context)
-    private val themeDarkBtn = Button(context)
-
-    // النقاط الثلاث السفلية
-    private val dotsRow = LinearLayout(context)
-    private val dots = ArrayList<View>(3)
-    private val dotLabels = ArrayList<TextView>(3)
-
-    private var startX = 0f
-    private var startY = 0f
-    private var swiping = false
-
-    private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
-        override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
-            if (e1 == null) return false
-            val dx = e2.x - e1.x
-            if (Math.abs(dx) > Math.abs(e2.y - e1.y) && Math.abs(dx) > dp(24)) {
-                setPage(if (dx < 0) (pageIndex + 1) % 3 else (pageIndex + 2) % 3)
-                return true
-            }
-            return false
-        }
-    })
-
-    init {
-        orientation = VERTICAL
-        setPadding(dp(10), dp(12), dp(10), dp(12))
-
-        buildPage1()
-        buildPage2()
-        buildPage3()
-
-        addView(page1Box)
-        addView(page2Box)
-        addView(page3Box)
-
-        dotsRow.orientation = HORIZONTAL
-        dotsRow.gravity = Gravity.CENTER
-        dotsRow.setPadding(0, dp(12), 0, dp(2))
-        for (i in 0..2) {
-            val item = LinearLayout(context).apply {
-                orientation = VERTICAL
-                gravity = Gravity.CENTER
-                setPadding(dp(10), dp(4), dp(10), dp(4))
-                setOnClickListener { setPage(i) }
-            }
-            val dot = View(context).apply {
-                layoutParams = LayoutParams(dp(10), dp(10)).apply { bottomMargin = dp(4) }
-            }
-            val lbl = TextView(context).apply {
-                textSize = 11f
-                gravity = Gravity.CENTER
-            }
-            item.addView(dot)
-            item.addView(lbl)
-            dots.add(dot)
-            dotLabels.add(lbl)
-            dotsRow.addView(item)
-        }
-        addView(dotsRow)
-        setPage(0)
-    }
-
-    private fun buildPage1() {
-        page1Box.orientation = VERTICAL
-        page1Box.gravity = Gravity.CENTER_HORIZONTAL
-
-        ringTitleTv.textSize = 16f
-        ringTitleTv.setTypeface(ringTitleTv.typeface, Typeface.BOLD)
-        ringTitleTv.gravity = Gravity.CENTER
-        page1Box.addView(ringTitleTv)
-
-        ringValueTv.textSize = 14.5f
-        ringValueTv.setTypeface(ringValueTv.typeface, Typeface.BOLD)
-        ringValueTv.gravity = Gravity.CENTER
-        ringValueTv.setPadding(0, dp(2), 0, dp(4))
-        page1Box.addView(ringValueTv)
-
-        page1Box.addView(ringGauge)
-
-        ringSwitchRow.orientation = HORIZONTAL
-        ringSwitchRow.gravity = Gravity.CENTER
-        for (i in 0..2) {
-            val b = Button(context).apply {
-                textSize = 11.5f
-                setPadding(dp(8), dp(6), dp(8), dp(6))
-                layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginStart = dp(3); marginEnd = dp(3)
-                }
-                setOnClickListener {
-                    ringIndex = i
-                    if (i in ringItems.indices) applyRing(ringItems[i])
-                    styleRingButtons()
-                }
-            }
-            ringBtns.add(b)
-            ringSwitchRow.addView(b)
-        }
-        page1Box.addView(ringSwitchRow)
-    }
-
-    private fun buildPage2() {
-        page2Box.orientation = VERTICAL
-        page2Box.setPadding(dp(6), dp(4), dp(6), dp(4))
-
-        val headRow = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(10))
-        }
-        scoreTv.textSize = 24f
-        scoreTv.setTypeface(scoreTv.typeface, Typeface.BOLD)
-        scoreTv.layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
-
-        statusBadgeTv.textSize = 12f
-        statusBadgeTv.setTypeface(statusBadgeTv.typeface, Typeface.BOLD)
-        statusBadgeTv.setPadding(dp(12), dp(6), dp(12), dp(6))
-        headRow.addView(scoreTv)
-        headRow.addView(statusBadgeTv)
-        page2Box.addView(headRow)
-
-        metricsGrid.orientation = VERTICAL
-        page2Box.addView(metricsGrid)
-
-        tipTv.textSize = 12.5f
-        tipTv.setPadding(dp(12), dp(10), dp(12), dp(10))
-        tipTv.setLineSpacing(dp(4).toFloat(), 1f)
-        page2Box.addView(tipTv)
-    }
-
-    private fun buildPage3() {
-        page3Box.orientation = VERTICAL
-        page3Box.setPadding(dp(6), dp(6), dp(6), dp(6))
-
-        langTitleTv.textSize = 15f
-        langTitleTv.setTypeface(langTitleTv.typeface, Typeface.BOLD)
-        langTitleTv.setPadding(0, 0, 0, dp(8))
-        page3Box.addView(langTitleTv)
-
-        val langRow = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            setPadding(0, 0, 0, dp(14))
-        }
-        langArBtn.text = "العربية"
-        langEnBtn.text = "English"
-        for (btn in listOf(langArBtn, langEnBtn)) {
-            btn.layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(4); marginEnd = dp(4)
-            }
-        }
-        langArBtn.setOnClickListener { onLangChange("ar") }
-        langEnBtn.setOnClickListener { onLangChange("en") }
-        langRow.addView(langArBtn)
-        langRow.addView(langEnBtn)
-        page3Box.addView(langRow)
-
-        themeTitleTv.textSize = 15f
-        themeTitleTv.setTypeface(themeTitleTv.typeface, Typeface.BOLD)
-        themeTitleTv.setPadding(0, 0, 0, dp(8))
-        page3Box.addView(themeTitleTv)
-
-        val themeRow = LinearLayout(context).apply { orientation = HORIZONTAL }
-        for (btn in listOf(themeAutoBtn, themeLightBtn, themeDarkBtn)) {
-            btn.layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(3); marginEnd = dp(3)
-            }
-            themeRow.addView(btn)
-        }
-        themeAutoBtn.setOnClickListener { onThemeChange("auto") }
-        themeLightBtn.setOnClickListener { onThemeChange("light") }
-        themeDarkBtn.setOnClickListener { onThemeChange("dark") }
-        page3Box.addView(themeRow)
-    }
-
-    fun setPage(i: Int) {
-        pageIndex = i.coerceIn(0, 2)
-        page1Box.visibility = if (pageIndex == 0) View.VISIBLE else View.GONE
-        page2Box.visibility = if (pageIndex == 1) View.VISIBLE else View.GONE
-        page3Box.visibility = if (pageIndex == 2) View.VISIBLE else View.GONE
-        updateDots()
-    }
-
-    fun bindData(
-        rings: List<RingStat>,
-        analytics: AnalyticsSummary,
-        palette: AppPalette,
-        lang: String,
-        themeMode: String
-    ) {
-        this.palette = palette
-        this.lang = lang
-        this.themeMode = themeMode
-        ringItems = rings
-
-        background = GradientDrawable().apply {
-            cornerRadius = dp(14).toFloat()
-            setColor(palette.soft)
-            setStroke(dp(1), palette.border)
-        }
-
-        ringGauge.setTrackColor(palette.track)
-        if (ringIndex !in ringItems.indices) ringIndex = 0
-        if (ringItems.isNotEmpty()) applyRing(ringItems[ringIndex])
-
-        val ringNames = if (lang == "en") listOf("24h", "Total", "Volume") else listOf("24 س", "الإجمالي", "الصوت")
-        ringBtns.forEachIndexed { idx, b -> b.text = ringNames[idx] }
-        styleRingButtons()
-
-        val scorePrefix = if (lang == "en") "AUDIT" else "تقييم"
-        scoreTv.text = "$scorePrefix ${analytics.safetyScore}/100"
-        scoreTv.setTextColor(analytics.verdictColor)
-
-        statusBadgeTv.text = analytics.verdictCode
-        statusBadgeTv.setTextColor(Color.WHITE)
-        statusBadgeTv.background = GradientDrawable().apply {
-            cornerRadius = dp(999).toFloat()
-            setColor(analytics.verdictColor)
-        }
-
-        metricsGrid.removeAllViews()
-        val rows = if (lang == "en") {
-            listOf(
-                "Safe Dose Ratio" to analytics.doseRatioText,
-                "Volume Delta (vs 60%)" to analytics.volDeltaText,
-                "Daily Average" to analytics.avgDailyText,
-                "Burn Rate" to analytics.burnRateText,
-                "Peak Load" to analytics.peakLabel,
-                "Violations" to analytics.overDaysText
-            )
-        } else {
-            listOf(
-                "نسبة الجرعة الآمنة" to analytics.doseRatioText,
-                "انحراف الصوت (عن 60%)" to analytics.volDeltaText,
-                "المتوسط اليومي" to analytics.avgDailyText,
-                "معدل الاستهلاك" to analytics.burnRateText,
-                "أعلى ذروة" to analytics.peakLabel,
-                "أيام التجاوز" to analytics.overDaysText
-            )
-        }
-        for ((k, v) in rows) {
-            val r = LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                setPadding(dp(12), dp(8), dp(12), dp(8))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(10).toFloat()
-                    setColor(palette.card)
-                    setStroke(dp(1), palette.border)
-                }
-                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(6)
-                }
-            }
-            val kt = TextView(context).apply {
-                text = k; textSize = 12f; setTextColor(palette.muted)
-                layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
-            }
-            val vt = TextView(context).apply {
-                text = v; textSize = 12.5f; setTypeface(typeface, Typeface.BOLD); setTextColor(palette.text)
-            }
-            r.addView(kt); r.addView(vt)
-            metricsGrid.addView(r)
-        }
-
-        tipTv.text = analytics.harshReport
-        tipTv.setTextColor(palette.text)
-        tipTv.background = GradientDrawable().apply {
-            cornerRadius = dp(10).toFloat()
-            setColor(palette.card)
-            setStroke(dp(2), analytics.verdictColor)
-        }
-
-        langTitleTv.text = Strings.languageTitle(lang)
-        langTitleTv.setTextColor(palette.text)
-        themeTitleTv.text = Strings.themeTitle(lang)
-        themeTitleTv.setTextColor(palette.text)
-        themeAutoBtn.text = Strings.themeAuto(lang)
-        themeLightBtn.text = Strings.themeLight(lang)
-        themeDarkBtn.text = Strings.themeDark(lang)
-
-        styleChoice(langArBtn, lang == "ar")
-        styleChoice(langEnBtn, lang == "en")
-        styleChoice(themeAutoBtn, themeMode == "auto")
-        styleChoice(themeLightBtn, themeMode == "light")
-        styleChoice(themeDarkBtn, themeMode == "dark")
-
-        val labels = listOf(Strings.pageRings(lang), Strings.pageAnalytics(lang), Strings.pageSettings(lang))
-        dotLabels.forEachIndexed { idx, tv -> tv.text = labels[idx] }
-        updateDots()
-    }
-
-    private fun applyRing(s: RingStat) {
-        ringTitleTv.text = s.title
-        ringTitleTv.setTextColor(palette.text)
-        ringValueTv.text = s.summaryValue
-        ringValueTv.setTextColor(s.arcColor)
-        ringGauge.setStat(s)
-    }
-
-    private fun styleChoice(btn: Button, active: Boolean) {
-        btn.background = GradientDrawable().apply {
-            cornerRadius = dp(12).toFloat()
-            setColor(if (active) palette.accent else palette.card)
-            setStroke(dp(1), if (active) palette.accent else palette.border)
-        }
-        btn.setTextColor(if (active) Color.WHITE else palette.text)
-    }
-
-    private fun styleRingButtons() {
-        ringBtns.forEachIndexed { idx, b -> styleChoice(b, idx == ringIndex) }
-    }
-
-    private fun updateDots() {
-        for (i in dots.indices) {
-            val active = i == pageIndex
-            dots[i].background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(if (active) palette.accent else palette.border)
-            }
-            dotLabels[i].setTextColor(if (active) palette.accent else palette.muted)
-            dotLabels[i].setTypeface(dotLabels[i].typeface, if (active) Typeface.BOLD else Typeface.NORMAL)
-        }
-    }
-
-    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
-        gestureDetector.onTouchEvent(ev)
-        when (ev.action) {
-            MotionEvent.ACTION_DOWN -> { startX = ev.x; startY = ev.y; swiping = false }
-            MotionEvent.ACTION_MOVE -> {
-                val dx = Math.abs(ev.x - startX)
-                val dy = Math.abs(ev.y - startY)
-                if (dx > dp(14) && dx > dy * 1.2f) {
-                    swiping = true
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                    return true
-                }
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> parent?.requestDisallowInterceptTouchEvent(false)
-        }
-        return super.onInterceptTouchEvent(ev)
-    }
-
-    override fun onTouchEvent(ev: MotionEvent): Boolean {
-        gestureDetector.onTouchEvent(ev)
-        when (ev.action) {
-            MotionEvent.ACTION_DOWN -> { startX = ev.x; startY = ev.y; parent?.requestDisallowInterceptTouchEvent(true); return true }
-            MotionEvent.ACTION_UP -> {
-                val dx = ev.x - startX
-                if (Math.abs(dx) > dp(28)) {
-                    setPage(if (dx < 0) (pageIndex + 1) % 3 else (pageIndex + 2) % 3)
-                }
-                swiping = false
-                parent?.requestDisallowInterceptTouchEvent(false)
-                return true
-            }
-            MotionEvent.ACTION_CANCEL -> { swiping = false; parent?.requestDisallowInterceptTouchEvent(false); return true }
-        }
-        return swiping || super.onTouchEvent(ev)
-    }
-}
-
 // ================================================================
-// الشاشة الرئيسية
+// الشاشة الرئيسية: 3 صفحات كاملة مستقلة + شريط نقاط سفلي ثابت
 // ================================================================
 class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
-    private lateinit var rootScroll: ScrollView
-    private lateinit var root: LinearLayout
-    private lateinit var headerCard: LinearLayout
-    private lateinit var titleTv: TextView
+
+    private lateinit var shell: LinearLayout
+    private lateinit var pagerViewport: LinearLayout
+    private lateinit var page1Scroll: ScrollView
+    private lateinit var page2Scroll: ScrollView
+    private lateinit var page3Scroll: ScrollView
+
+    // عناصر الصفحة 1
     private lateinit var statusTv: TextView
     private lateinit var devicesBox: LinearLayout
-    private lateinit var chartCard: LinearLayout
-    private lateinit var rangeBox: LinearLayout
-    private lateinit var sepTv: TextView
     private lateinit var fromBtn: Button
     private lateinit var toBtn: Button
     private lateinit var barBtn: Button
     private lateinit var lineBtn: Button
     private lateinit var modeBtn: Button
     private lateinit var chartView: ChartView
-    private lateinit var statsCard: LinearLayout
-    private lateinit var hub: ThreePageHubView
-    private lateinit var footer: LinearLayout
-    private lateinit var footerNoteTv: TextView
-    private lateinit var enableBtn: Button
+    private lateinit var ringTitleTv: TextView
+    private lateinit var ringValueTv: TextView
+    private lateinit var ringGauge: RingGaugeView
+    private val ringBtns = ArrayList<Button>(3)
 
+    // عناصر الصفحة 2 (التحليل الصارم)
+    private lateinit var scoreTv: TextView
+    private lateinit var verdictBadgeTv: TextView
+    private lateinit var auditMetricsBox: LinearLayout
+    private lateinit var harshReportTv: TextView
+
+    // عناصر الصفحة 3 (الواجهة: لغة + مظهر فقط)
+    private lateinit var langArBtn: Button
+    private lateinit var langEnBtn: Button
+    private lateinit var themeAutoBtn: Button
+    private lateinit var themeLightBtn: Button
+    private lateinit var themeDarkBtn: Button
+
+    // شريط النقاط الثلاث السفلي
+    private val dotViews = ArrayList<View>(3)
+    private val dotLabels = ArrayList<TextView>(3)
+
+    private var currentPage = 0
+    private var ringIndex = 0
+    private var ringItems: List<RingStat> = emptyList()
     private var lastDevices = "__init__"
+
     private val dateFmt = SimpleDateFormat("yyyy/MM/dd", Locale.US)
     private val shortDayFmt = SimpleDateFormat("d/M", Locale.US)
     private val monthFmt = SimpleDateFormat("MMM", Locale.US)
+
+    private var swipeStartX = 0f
+    private var swipeStartY = 0f
+    private var swipeConsumed = false
+
+    private val gestureDetector by lazy {
+        GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
+                if (e1 == null) return false
+                val dx = e2.x - e1.x
+                val dy = e2.y - e1.y
+                if (Math.abs(dx) > Math.abs(dy) * 1.4f && Math.abs(dx) > dp(60)) {
+                    swipeConsumed = true
+                    goToPage(if (dx < 0) (currentPage + 1) % 3 else (currentPage + 2) % 3)
+                    return true
+                }
+                return false
+            }
+        })
+    }
 
     private val tick = object : Runnable {
         override fun run() {
@@ -1202,115 +868,49 @@ class MainActivity : Activity() {
             setStroke(dp(1), if (active) p.accent else p.border)
         }
         btn.setTextColor(if (active) Color.WHITE else p.text)
-        btn.textSize = 13.5f
-        btn.setPadding(dp(12), dp(10), dp(12), dp(10))
+        btn.textSize = 13f
+        btn.setPadding(dp(10), dp(10), dp(10), dp(10))
     }
 
-    private fun openModePicker() {
-        val lang = Store.lang(this)
-        val p = ThemeManager.resolve(this, Store.themeMode(this))
-        val dialog = Dialog(this, android.R.style.Theme_DeviceDefault_Light_Dialog_NoActionBar)
-        val sheet = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(18), dp(20), dp(20))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(24).toFloat()
-                setColor(p.card)
-                setStroke(dp(1), p.border)
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        gestureDetector.onTouchEvent(ev)
+        when (ev.action) {
+            MotionEvent.ACTION_DOWN -> {
+                swipeStartX = ev.x
+                swipeStartY = ev.y
+                swipeConsumed = false
+            }
+            MotionEvent.ACTION_UP -> {
+                if (!swipeConsumed) {
+                    val dx = ev.x - swipeStartX
+                    val dy = ev.y - swipeStartY
+                    if (Math.abs(dx) > dp(95) && Math.abs(dx) > Math.abs(dy) * 1.6f) {
+                        goToPage(if (dx < 0) (currentPage + 1) % 3 else (currentPage + 2) % 3)
+                    }
+                }
             }
         }
-        sheet.addView(tv(18f, true, p.text).apply {
-            text = Strings.pickViewTitle(lang)
-            setPadding(0, 0, 0, dp(10))
-        })
-
-        val options = listOf("daily", "weekly", "monthly", "yearly")
-        val today = Store.todayStart()
-        val current = Store.viewMode(this)
-
-        for (key in options) {
-            val isSelected = key == current
-            val label = Strings.modeName(lang, key)
-            sheet.addView(Button(this).apply {
-                text = if (isSelected) "✓  $label" else label
-                textAlignment = View.TEXT_ALIGNMENT_VIEW_START
-                setPadding(dp(16), dp(13), dp(16), dp(13))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(14).toFloat()
-                    setColor(if (isSelected) p.accentSoft else p.soft)
-                    setStroke(dp(1), if (isSelected) p.accent else p.border)
-                }
-                setTextColor(if (isSelected) p.accent else p.text)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(8) }
-                setOnClickListener {
-                    Store.setViewMode(this@MainActivity, key)
-                    val start = Calendar.getInstance().apply {
-                        timeInMillis = today
-                        when (key) {
-                            "weekly" -> add(Calendar.DAY_OF_YEAR, -6)
-                            "monthly" -> add(Calendar.DAY_OF_YEAR, -29)
-                            "yearly" -> add(Calendar.MONTH, -11)
-                        }
-                    }.timeInMillis
-                    Store.setRange(this@MainActivity, start, today)
-                    refresh()
-                    dialog.dismiss()
-                }
-            })
-        }
-
-        dialog.setContentView(sheet)
-        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
-        dialog.window?.setGravity(Gravity.BOTTOM)
-        dialog.window?.setLayout(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        dialog.show()
+        return super.dispatchTouchEvent(ev)
     }
 
-    private fun pickDate(isStart: Boolean) {
-        val initialMs = if (isStart) Store.rangeStartDay(this) else Store.rangeEndDay(this)
-        val cal = Calendar.getInstance().apply { timeInMillis = initialMs }
-        DatePickerDialog(
-            this,
-            { _, year, month, dayOfMonth ->
-                val picked = Calendar.getInstance().apply {
-                    set(year, month, dayOfMonth, 0, 0, 0)
-                    set(Calendar.MILLISECOND, 0)
-                }.timeInMillis
-                val startMs = Store.rangeStartDay(this)
-                val endMs = Store.rangeEndDay(this)
-                if (isStart) Store.setRange(this, picked, maxOf(picked, endMs))
-                else Store.setRange(this, minOf(startMs, picked), picked)
-                refresh()
-            },
-            cal.get(Calendar.YEAR),
-            cal.get(Calendar.MONTH),
-            cal.get(Calendar.DAY_OF_MONTH)
-        ).show()
-    }
-
-    private fun usageColor(hoursRatioOfDay: Float): Int = when {
-        hoursRatioOfDay >= 0.16f -> Color.parseColor("#DC2626")
-        hoursRatioOfDay >= 0.08f -> Color.parseColor("#2563EB")
-        else -> Color.parseColor("#16A34A")
-    }
-
-    private fun volumeColor(avgVol: Int): Int = when {
-        avgVol >= 75 -> Color.parseColor("#DC2626")
-        avgVol >= 60 -> Color.parseColor("#2563EB")
-        else -> Color.parseColor("#16A34A")
+    private fun goToPage(idx: Int) {
+        currentPage = idx.coerceIn(0, 2)
+        Store.setCurrentPage(this, currentPage)
+        page1Scroll.visibility = if (currentPage == 0) View.VISIBLE else View.GONE
+        page2Scroll.visibility = if (currentPage == 1) View.VISIBLE else View.GONE
+        page3Scroll.visibility = if (currentPage == 2) View.VISIBLE else View.GONE
+        updateBottomDots(ThemeManager.resolve(this, Store.themeMode(this)), Store.lang(this))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Store.installDayStart(this)
-        buildUi()
+        currentPage = Store.currentPage(this)
+        buildAppShell()
         ensurePermissionsAndStart()
     }
 
-    private fun buildUi() {
+    private fun buildAppShell() {
         val lang = Store.lang(this)
         val themeMode = Store.themeMode(this)
         val p = ThemeManager.resolve(this, themeMode)
@@ -1318,16 +918,54 @@ class MainActivity : Activity() {
         window.decorView.layoutDirection =
             if (lang == "en") View.LAYOUT_DIRECTION_LTR else View.LAYOUT_DIRECTION_RTL
 
-        root = LinearLayout(this).apply {
+        shell = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(p.bg)
-            setPadding(dp(16), dp(28), dp(16), dp(28))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
         }
 
-        headerCard = card(p)
-        titleTv = tv(24f, true, p.text).apply { text = Strings.appTitle(lang) }
-        headerCard.addView(titleTv)
-        statusTv = tv(14.5f, color = p.muted).also { headerCard.addView(it) }
+        pagerViewport = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
+
+        page1Scroll = buildPage1(lang, p)
+        page2Scroll = buildPage2(lang, p)
+        page3Scroll = buildPage3(lang, p)
+
+        for (pg in listOf(page1Scroll, page2Scroll, page3Scroll)) {
+            pg.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT
+            )
+            pagerViewport.addView(pg)
+        }
+
+        shell.addView(pagerViewport)
+        shell.addView(buildBottomDotsBar(lang, p))
+
+        setContentView(shell)
+        goToPage(currentPage)
+        refresh()
+    }
+
+    private fun buildPage1(lang: String, p: AppPalette): ScrollView {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(22), dp(16), dp(16))
+        }
+
+        // بطاقة البلوتوث والأجهزة
+        val headerCard = card(p)
+        headerCard.addView(tv(24f, true, p.text).apply { text = Strings.appTitle(lang) })
+        statusTv = tv(14f, color = p.muted).also { headerCard.addView(it) }
         devicesBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(6), 0, 0)
@@ -1335,8 +973,9 @@ class MainActivity : Activity() {
         headerCard.addView(devicesBox)
         root.addView(headerCard)
 
-        chartCard = card(p)
-        rangeBox = LinearLayout(this).apply {
+        // بطاقة المخطط
+        val chartCard = card(p)
+        val rangeBox = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = GradientDrawable().apply {
@@ -1350,7 +989,7 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener { pickDate(true) }
         }
-        sepTv = tv(15f, true, p.muted).apply {
+        val sepTv = tv(15f, true, p.muted).apply {
             text = if (lang == "en") " → " else " ← "
             setPadding(dp(6), 0, dp(6), 0)
         }
@@ -1402,29 +1041,51 @@ class MainActivity : Activity() {
         })
         root.addView(chartCard)
 
-        statsCard = card(p)
-        hub = ThreePageHubView(
-            this,
-            onLangChange = { newLang ->
-                Store.setLang(this, newLang)
-                lastDevices = "__init__"
-                buildUi()
-                refresh()
-            },
-            onThemeChange = { newTheme ->
-                Store.setThemeMode(this, newTheme)
-                lastDevices = "__init__"
-                buildUi()
-                refresh()
-            }
-        )
-        statsCard.addView(hub)
-        root.addView(statsCard)
+        // بطاقة الدوائر النظيفة
+        val ringsCard = card(p)
+        ringTitleTv = tv(17f, true, p.text).apply {
+            gravity = Gravity.CENTER
+            textAlignment = View.TEXT_ALIGNMENT_CENTER
+        }
+        ringValueTv = tv(15f, true, p.accent).apply {
+            gravity = Gravity.CENTER
+            textAlignment = View.TEXT_ALIGNMENT_CENTER
+        }
+        ringGauge = RingGaugeView(this).apply { setTrackColor(p.track) }
 
-        footer = card(p, bg = p.soft, border = p.border)
-        footerNoteTv = tv(11.5f, color = p.muted).apply { text = Strings.legendNote(lang) }
-        footer.addView(footerNoteTv)
-        enableBtn = Button(this).apply {
+        ringsCard.addView(ringTitleTv)
+        ringsCard.addView(ringValueTv)
+        ringsCard.addView(ringGauge)
+
+        val ringRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(6), 0, 0)
+        }
+        ringBtns.clear()
+        val ringNames = if (lang == "en") listOf("24h", "Total", "Volume") else listOf("24 س", "الإجمالي", "الصوت")
+        for (i in 0..2) {
+            val b = Button(this).apply {
+                text = ringNames[i]
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = dp(3); marginEnd = dp(3)
+                }
+                setOnClickListener {
+                    ringIndex = i
+                    if (i in ringItems.indices) applyRing(ringItems[i])
+                    styleRingButtons(ThemeManager.resolve(this@MainActivity, Store.themeMode(this@MainActivity)))
+                }
+            }
+            ringBtns.add(b)
+            ringRow.addView(b)
+        }
+        ringsCard.addView(ringRow)
+        root.addView(ringsCard)
+
+        // تذييل التتبع
+        val footer = card(p, bg = p.soft, border = p.border)
+        footer.addView(tv(11.5f, color = p.muted).apply { text = Strings.legendNote(lang) })
+        footer.addView(Button(this).apply {
             text = Strings.enableTracking(lang)
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
@@ -1432,16 +1093,277 @@ class MainActivity : Activity() {
             }
             setTextColor(Color.WHITE)
             setOnClickListener { ensurePermissionsAndStart("RECHECK") }
-        }
-        footer.addView(enableBtn)
+        })
         root.addView(footer)
 
-        rootScroll = ScrollView(this).apply {
-            setBackgroundColor(p.bg)
-            addView(root)
+        return ScrollView(this).apply { addView(root) }
+    }
+
+    private fun buildPage2(lang: String, p: AppPalette): ScrollView {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(24), dp(16), dp(20))
         }
-        setContentView(rootScroll)
-        refresh()
+        val mainCard = card(p)
+        mainCard.addView(tv(22f, true, p.text).apply {
+            text = if (lang == "en") "Strict Auditory Audit" else "التحليل الصارم للاستعمال"
+            setPadding(0, 0, 0, dp(10))
+        })
+
+        val headRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(14))
+        }
+        scoreTv = tv(28f, true, p.text).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        verdictBadgeTv = TextView(this).apply {
+            textSize = 12.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+        }
+        headRow.addView(scoreTv)
+        headRow.addView(verdictBadgeTv)
+        mainCard.addView(headRow)
+
+        auditMetricsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        mainCard.addView(auditMetricsBox)
+
+        harshReportTv = tv(13.5f, false, p.text).apply {
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setLineSpacing(dp(5).toFloat(), 1f)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        mainCard.addView(harshReportTv)
+        root.addView(mainCard)
+        return ScrollView(this).apply { addView(root) }
+    }
+
+    private fun buildPage3(lang: String, p: AppPalette): ScrollView {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(24), dp(16), dp(20))
+        }
+        val mainCard = card(p)
+        mainCard.addView(tv(22f, true, p.text).apply {
+            text = Strings.pageSettings(lang)
+            setPadding(0, 0, 0, dp(16))
+        })
+
+        mainCard.addView(tv(15f, true, p.text).apply {
+            text = Strings.languageTitle(lang)
+            setPadding(0, 0, 0, dp(8))
+        })
+        val langRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(20))
+        }
+        langArBtn = Button(this).apply {
+            text = "العربية"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+            setOnClickListener {
+                Store.setLang(this@MainActivity, "ar")
+                lastDevices = "__init__"
+                buildAppShell()
+            }
+        }
+        langEnBtn = Button(this).apply {
+            text = "English"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(6) }
+            setOnClickListener {
+                Store.setLang(this@MainActivity, "en")
+                lastDevices = "__init__"
+                buildAppShell()
+            }
+        }
+        langRow.addView(langArBtn); langRow.addView(langEnBtn)
+        mainCard.addView(langRow)
+
+        mainCard.addView(tv(15f, true, p.text).apply {
+            text = Strings.themeTitle(lang)
+            setPadding(0, 0, 0, dp(8))
+        })
+        val themeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        themeAutoBtn = Button(this).apply {
+            text = Strings.themeAuto(lang)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) }
+            setOnClickListener { applyTheme("auto") }
+        }
+        themeLightBtn = Button(this).apply {
+            text = Strings.themeLight(lang)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(4); marginEnd = dp(4) }
+            setOnClickListener { applyTheme("light") }
+        }
+        themeDarkBtn = Button(this).apply {
+            text = Strings.themeDark(lang)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(4) }
+            setOnClickListener { applyTheme("dark") }
+        }
+        themeRow.addView(themeAutoBtn); themeRow.addView(themeLightBtn); themeRow.addView(themeDarkBtn)
+        mainCard.addView(themeRow)
+
+        root.addView(mainCard)
+        return ScrollView(this).apply { addView(root) }
+    }
+
+    private fun applyTheme(mode: String) {
+        Store.setThemeMode(this, mode)
+        lastDevices = "__init__"
+        buildAppShell()
+    }
+
+    private fun buildBottomDotsBar(lang: String, p: AppPalette): LinearLayout {
+        dotViews.clear()
+        dotLabels.clear()
+        val titles = listOf(Strings.pageRings(lang), Strings.pageAnalytics(lang), Strings.pageSettings(lang))
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(p.card)
+            setPadding(dp(8), dp(10), dp(8), dp(14))
+            for (i in 0..2) {
+                val item = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    setOnClickListener { goToPage(i) }
+                }
+                val dot = View(this@MainActivity).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(10), dp(10)).apply { bottomMargin = dp(4) }
+                }
+                val lbl = TextView(this@MainActivity).apply {
+                    text = titles[i]
+                    textSize = 11.5f
+                    gravity = Gravity.CENTER
+                    textAlignment = View.TEXT_ALIGNMENT_CENTER
+                    maxLines = 1
+                }
+                item.addView(dot)
+                item.addView(lbl)
+                dotViews.add(dot)
+                dotLabels.add(lbl)
+                addView(item)
+            }
+        }
+    }
+
+    private fun updateBottomDots(p: AppPalette, lang: String) {
+        val titles = listOf(Strings.pageRings(lang), Strings.pageAnalytics(lang), Strings.pageSettings(lang))
+        for (i in 0..2) {
+            val active = i == currentPage
+            dotViews[i].background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(if (active) p.accent else p.border)
+            }
+            dotLabels[i].text = titles[i]
+            dotLabels[i].setTextColor(if (active) p.accent else p.muted)
+            dotLabels[i].setTypeface(dotLabels[i].typeface, if (active) Typeface.BOLD else Typeface.NORMAL)
+        }
+    }
+
+    private fun applyRing(s: RingStat) {
+        ringTitleTv.text = s.title
+        ringValueTv.text = s.summaryValue
+        ringValueTv.setTextColor(s.arcColor)
+        ringGauge.setStat(s)
+    }
+
+    private fun styleRingButtons(p: AppPalette) {
+        ringBtns.forEachIndexed { idx, b -> stylePillButton(b, idx == ringIndex, p) }
+    }
+
+    private fun openModePicker() {
+        val lang = Store.lang(this)
+        val p = ThemeManager.resolve(this, Store.themeMode(this))
+        val dialog = Dialog(this, android.R.style.Theme_DeviceDefault_Light_Dialog_NoActionBar)
+        val sheet = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(18), dp(20), dp(20))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(24).toFloat()
+                setColor(p.card)
+                setStroke(dp(1), p.border)
+            }
+        }
+        sheet.addView(tv(18f, true, p.text).apply {
+            text = Strings.pickViewTitle(lang)
+            setPadding(0, 0, 0, dp(10))
+        })
+
+        val options = listOf("daily", "weekly", "monthly", "yearly")
+        val today = Store.todayStart()
+        val current = Store.viewMode(this)
+
+        for (key in options) {
+            val isSelected = key == current
+            val label = Strings.modeName(lang, key)
+            sheet.addView(Button(this).apply {
+                text = if (isSelected) "✓  $label" else label
+                textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                setPadding(dp(16), dp(13), dp(16), dp(13))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(14).toFloat()
+                    setColor(if (isSelected) p.accentSoft else p.soft)
+                    setStroke(dp(1), if (isSelected) p.accent else p.border)
+                }
+                setTextColor(if (isSelected) p.accent else p.text)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+                setOnClickListener {
+                    Store.setViewMode(this@MainActivity, key)
+                    val start = Store.computedStartForMode(today, key)
+                    Store.setRange(this@MainActivity, start, today, anchoredToToday = true)
+                    refresh()
+                    dialog.dismiss()
+                }
+            })
+        }
+
+        dialog.setContentView(sheet)
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.window?.setGravity(Gravity.BOTTOM)
+        dialog.window?.setLayout(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        dialog.show()
+    }
+
+    private fun pickDate(isStart: Boolean) {
+        val initialMs = if (isStart) Store.rangeStartDay(this) else Store.rangeEndDay(this)
+        val cal = Calendar.getInstance().apply { timeInMillis = initialMs }
+        DatePickerDialog(
+            this,
+            { _, year, month, dayOfMonth ->
+                val picked = Calendar.getInstance().apply {
+                    set(year, month, dayOfMonth, 0, 0, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
+                val startMs = Store.rangeStartDay(this)
+                val endMs = Store.rangeEndDay(this)
+                if (isStart) Store.setRange(this, picked, maxOf(picked, endMs), anchoredToToday = false)
+                else Store.setRange(this, minOf(startMs, picked), picked, anchoredToToday = false)
+                refresh()
+            },
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH),
+            cal.get(Calendar.DAY_OF_MONTH)
+        ).show()
+    }
+
+    private fun usageColor(hoursRatioOfDay: Float): Int = when {
+        hoursRatioOfDay >= 0.16f -> Color.parseColor("#DC2626")
+        hoursRatioOfDay >= 0.08f -> Color.parseColor("#2563EB")
+        else -> Color.parseColor("#16A34A")
+    }
+
+    private fun volumeColor(avgVol: Int): Int = when {
+        avgVol >= 75 -> Color.parseColor("#DC2626")
+        avgVol >= 60 -> Color.parseColor("#2563EB")
+        else -> Color.parseColor("#16A34A")
     }
 
     private fun ensurePermissionsAndStart(action: String? = null) {
@@ -1578,6 +1500,14 @@ class MainActivity : Activity() {
                 points.add(ChartPoint(lbl, t, fmt(t, lang)))
             }
         } else {
+            for (i in 0 until dayCount) {
+                val dStart = startDay + i * 86_400_000L
+                val dEnd = dStart + 86_400_000L
+                val dt = Store.total(list, dStart, dEnd)
+                val v = Store.volume(this, dStart)
+                volSum += v[0]; volCnt += v[1]
+                if (dt >= 3_600_000L * 4) overDays++
+            }
             val cur = Calendar.getInstance().apply { timeInMillis = startDay; set(Calendar.DAY_OF_MONTH, 1) }
             val endCal = Calendar.getInstance().apply { timeInMillis = endDay }
             while (!cur.after(endCal)) {
@@ -1607,7 +1537,7 @@ class MainActivity : Activity() {
         val volFrac = (avgVol / 100f).coerceIn(0f, 1f)
 
         val unit = if (lang == "en") "h" else "س"
-        val rings = listOf(
+        ringItems = listOf(
             RingStat(
                 title = Strings.ringTodayTitle(lang),
                 summaryValue = "${fmtHoursShort(totalMs, lang)} / ${dayCount * 24} $unit",
@@ -1627,6 +1557,10 @@ class MainActivity : Activity() {
                 arcColor = volumeColor(avgVol)
             )
         )
+        if (ringIndex !in ringItems.indices) ringIndex = 0
+        ringGauge.setTrackColor(p.track)
+        applyRing(ringItems[ringIndex])
+        styleRingButtons(p)
 
         val safeBudgetMs = dayCount * 2L * 3_600_000L
         val doseRatioPct = if (safeBudgetMs > 0L) ((totalMs * 100.0) / safeBudgetMs).toInt() else 0
@@ -1696,6 +1630,78 @@ class MainActivity : Activity() {
             harshReport = harshReport
         )
 
-        hub.bindData(rings, analytics, p, lang, themeMode)
+        renderAuditPage(analytics, p, lang)
+        renderSettingsPage(p, themeMode, lang)
+        updateBottomDots(p, lang)
+    }
+
+    private fun renderAuditPage(a: AnalyticsSummary, p: AppPalette, lang: String) {
+        val prefix = if (lang == "en") "AUDIT" else "تقييم"
+        scoreTv.text = "$prefix ${a.safetyScore}/100"
+        scoreTv.setTextColor(a.verdictColor)
+
+        verdictBadgeTv.text = a.verdictCode
+        verdictBadgeTv.setTextColor(Color.WHITE)
+        verdictBadgeTv.background = GradientDrawable().apply {
+            cornerRadius = dp(999).toFloat()
+            setColor(a.verdictColor)
+        }
+
+        auditMetricsBox.removeAllViews()
+        val rows = if (lang == "en") {
+            listOf(
+                "Safe Dose Ratio" to a.doseRatioText,
+                "Volume Delta (vs 60%)" to a.volDeltaText,
+                "Daily Average" to a.avgDailyText,
+                "Burn Rate" to a.burnRateText,
+                "Peak Load" to a.peakLabel,
+                "Violations" to a.overDaysText
+            )
+        } else {
+            listOf(
+                "نسبة الجرعة الآمنة" to a.doseRatioText,
+                "انحراف الصوت (عن 60%)" to a.volDeltaText,
+                "المتوسط اليومي" to a.avgDailyText,
+                "معدل الاستهلاك" to a.burnRateText,
+                "أعلى ذروة" to a.peakLabel,
+                "أيام التجاوز" to a.overDaysText
+            )
+        }
+        for ((k, v) in rows) {
+            val r = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(12).toFloat()
+                    setColor(p.soft)
+                    setStroke(dp(1), p.border)
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+            }
+            r.addView(tv(13f, false, p.muted).apply {
+                text = k
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            r.addView(tv(13.5f, true, p.text).apply { text = v })
+            auditMetricsBox.addView(r)
+        }
+
+        harshReportTv.text = a.harshReport
+        harshReportTv.background = GradientDrawable().apply {
+            cornerRadius = dp(12).toFloat()
+            setColor(p.soft)
+            setStroke(dp(2), a.verdictColor)
+        }
+    }
+
+    private fun renderSettingsPage(p: AppPalette, themeMode: String, lang: String) {
+        stylePillButton(langArBtn, lang == "ar", p)
+        stylePillButton(langEnBtn, lang == "en", p)
+        stylePillButton(themeAutoBtn, themeMode == "auto", p)
+        stylePillButton(themeLightBtn, themeMode == "light", p)
+        stylePillButton(themeDarkBtn, themeMode == "dark", p)
     }
 }
