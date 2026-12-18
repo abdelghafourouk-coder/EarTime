@@ -34,6 +34,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -848,6 +849,7 @@ class MainActivity : Activity() {
     private val touchSlop by lazy { ViewConfiguration.get(this).scaledTouchSlop }
     private var swipeStartX = 0f
     private var swipeStartY = 0f
+    private var downTimeMs = 0L
     private var isDraggingPage = false
     private var dragTargetPage = -1
     private var blockPageSwipe = false
@@ -913,15 +915,34 @@ class MainActivity : Activity() {
         styleRingButtons(ThemeManager.resolve(this, Store.themeMode(this)))
     }
 
-    // في العربية (RTL): الصفحة التالية تقع يساراً (إلى اليسار من الرئيسية).
-    // السحب لليسار (dx < 0) يفتح الصفحة التالية؛ السحب لليمين (dx > 0) يرجع للسابقة.
-    private fun targetPageForDelta(dx: Float, lang: String): Int {
-        val isRtl = lang != "en"
-        val step = if (isRtl) {
-            if (dx < 0f) 1 else -1
-        } else {
-            if (dx < 0f) 1 else -1
+    private fun clearPressedRecursive(view: View) {
+        view.isPressed = false
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                clearPressedRecursive(view.getChildAt(i))
+            }
         }
+    }
+
+    private fun cancelInnerTouchState() {
+        if (::pagerViewport.isInitialized) {
+            val cancelEv = MotionEvent.obtain(
+                downTimeMs,
+                SystemClock.uptimeMillis(),
+                MotionEvent.ACTION_CANCEL,
+                swipeStartX,
+                swipeStartY,
+                0
+            )
+            pagerViewport.dispatchTouchEvent(cancelEv)
+            cancelEv.recycle()
+            clearPressedRecursive(pagerViewport)
+        }
+    }
+
+    // في العربية (RTL): الصفحة التالية تقع يساراً، فالسحب لليسار (dx < 0) يعطي +1
+    private fun targetPageForDelta(dx: Float): Int {
+        val step = if (dx < 0f) 1 else -1
         return (currentPage + step + 3) % 3
     }
 
@@ -938,7 +959,6 @@ class MainActivity : Activity() {
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         val lang = Store.lang(this)
-        val isRtl = lang != "en"
         val widthPx = pagerViewport.width.takeIf { it > 0 }?.toFloat()
             ?: resources.displayMetrics.widthPixels.toFloat()
 
@@ -946,6 +966,7 @@ class MainActivity : Activity() {
             MotionEvent.ACTION_DOWN -> {
                 swipeStartX = ev.x
                 swipeStartY = ev.y
+                downTimeMs = ev.downTime
                 isDraggingPage = false
                 dragTargetPage = -1
                 ringSwipeTriggered = false
@@ -962,6 +983,7 @@ class MainActivity : Activity() {
                 if (ringSwipeActive && !ringSwipeTriggered && ringItems.isNotEmpty()) {
                     if (Math.abs(dx) > dp(42) && Math.abs(dx) > Math.abs(dy) * 1.3f) {
                         ringSwipeTriggered = true
+                        cancelInnerTouchState()
                         selectRing(if (dx < 0) ringIndex + 1 else ringIndex - 1)
                     }
                 }
@@ -970,7 +992,8 @@ class MainActivity : Activity() {
                     Math.abs(dx) > touchSlop * 1.4f && Math.abs(dx) > Math.abs(dy) * 1.6f
                 ) {
                     isDraggingPage = true
-                    dragTargetPage = targetPageForDelta(dx, lang)
+                    dragTargetPage = targetPageForDelta(dx)
+                    cancelInnerTouchState()
                     val incoming = pages[dragTargetPage]
                     incoming.visibility = View.VISIBLE
                     incoming.alpha = 1f
@@ -982,7 +1005,9 @@ class MainActivity : Activity() {
                     val incoming = pages[dragTargetPage]
                     val clampedDx = dx.coerceIn(-widthPx, widthPx)
                     current.translationX = clampedDx
-                    val incomingOffset = if (clampedDx < 0f) clampedDx + widthPx else clampedDx - widthPx
+                    // سحب لليسار (clampedDx < 0) -> القادمة تدخل من اليسار (-widthPx + clampedDx)
+                    // سحب لليمين (clampedDx > 0) -> القادمة تدخل من اليمين (+widthPx + clampedDx)
+                    val incomingOffset = if (clampedDx < 0f) clampedDx - widthPx else clampedDx + widthPx
                     incoming.translationX = incomingOffset
                     return true
                 }
@@ -1001,7 +1026,7 @@ class MainActivity : Activity() {
                     val dur = 190L
 
                     if (commit) {
-                        val exitX = if (dx < 0f) -widthPx else widthPx
+                        val exitX = if (dx < 0f) widthPx else -widthPx
                         current.animate()
                             .translationX(exitX)
                             .setDuration(dur)
@@ -1021,11 +1046,12 @@ class MainActivity : Activity() {
                                 isDraggingPage = false
                                 dragTargetPage = -1
                                 isAnimatingPage = false
+                                clearPressedRecursive(pagerViewport)
                                 updateBottomDots(ThemeManager.resolve(this, Store.themeMode(this)), lang)
                             }
                             .start()
                     } else {
-                        val cancelX = if (dx < 0f) widthPx else -widthPx
+                        val cancelX = if (dx < 0f) -widthPx else widthPx
                         current.animate()
                             .translationX(0f)
                             .setDuration(dur)
@@ -1041,6 +1067,7 @@ class MainActivity : Activity() {
                                 isDraggingPage = false
                                 dragTargetPage = -1
                                 isAnimatingPage = false
+                                clearPressedRecursive(pagerViewport)
                             }
                             .start()
                     }
@@ -1084,18 +1111,20 @@ class MainActivity : Activity() {
         val widthPx = pagerViewport.width.takeIf { it > 0 }?.toFloat()
             ?: resources.displayMetrics.widthPixels.toFloat()
 
-        val isRtl = lang != "en"
-        val forward = target > prev
-        // في العربية (RTL) الصفحة التالية يساراً فتدخل من اليسار (-widthPx) وتخرج لليمين (+widthPx)
-        val enterSign = if (isRtl) (if (forward) -1f else 1f) else (if (forward) 1f else -1f)
-        val exitSign = -enterSign
+        // نفس منطق السحب الفيزيائي في كلتا اللغتين:
+        // الانتقال لصفحة برقم أعلى (أكثر يساراً في RTL / أكثر يميناً في LTR):
+        // القادمة تدخل من اليسار (-widthPx) والحالية تخرج لليمين (+widthPx)
+        val movingForward = target > prev
+        val enterX = if (movingForward) -widthPx else widthPx
+        val exitX = -enterX
 
         isAnimatingPage = true
         oldPage.animate().cancel()
         newPage.animate().cancel()
+        clearPressedRecursive(pagerViewport)
 
         newPage.visibility = View.VISIBLE
-        newPage.translationX = widthPx * enterSign
+        newPage.translationX = enterX
         newPage.alpha = 1f
         newPage.bringToFront()
 
@@ -1103,7 +1132,7 @@ class MainActivity : Activity() {
         val dur = 210L
 
         oldPage.animate()
-            .translationX(widthPx * exitSign)
+            .translationX(exitX)
             .setDuration(dur)
             .setInterpolator(interp)
             .withEndAction {
