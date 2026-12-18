@@ -2,6 +2,7 @@ package com.eartime.app
 
 import android.Manifest
 import android.app.Activity
+import android.app.DatePickerDialog
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -30,12 +31,10 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.text.InputType
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
-import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -132,12 +131,30 @@ object Store {
     fun force(c: Context, address: String): Int = p(c).getInt("force_$address", -1)
     fun setForce(c: Context, address: String, v: Int) = p(c).edit().putInt("force_$address", v).apply()
 
-    // modes: "day" | "week" | "month" | "year" | "custom"
-    fun viewMode(c: Context): String = p(c).getString("view_mode", "week") ?: "week"
-    fun setViewMode(c: Context, m: String) = p(c).edit().putString("view_mode", m).apply()
+    fun rangeStartDay(c: Context): Long {
+        val saved = p(c).getLong("range_start", 0L)
+        if (saved > 0L) return saved
+        return Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+            add(Calendar.DAY_OF_YEAR, -6)
+        }.timeInMillis
+    }
 
-    fun customDays(c: Context): Int = p(c).getInt("custom_days", 14)
-    fun setCustomDays(c: Context, d: Int) = p(c).edit().putInt("custom_days", d).apply()
+    fun rangeEndDay(c: Context): Long {
+        val saved = p(c).getLong("range_end", 0L)
+        if (saved > 0L) return saved
+        return Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+    }
+
+    fun setRange(c: Context, startDay: Long, endDay: Long) {
+        val a = minOf(startDay, endDay)
+        val b = maxOf(startDay, endDay)
+        p(c).edit().putLong("range_start", a).putLong("range_end", b).apply()
+    }
 
     // charts: "bar" | "line"
     fun chartType(c: Context): String = p(c).getString("chart_type", "bar") ?: "bar"
@@ -168,11 +185,11 @@ fun categoryOf(c: Context, d: BluetoothDevice): String {
 }
 
 fun catLabel(cat: String): String = when (cat) {
-    "headphones" -> "سماعة 🎧"
-    "car" -> "سيارة 🚗"
-    "phone" -> "هاتف 📱"
-    "computer" -> "كمبيوتر 💻"
-    "speaker" -> "مكبر صوت 🔈"
+    "headphones" -> "سماعة"
+    "car" -> "سيارة"
+    "phone" -> "هاتف"
+    "computer" -> "كمبيوتر"
+    "speaker" -> "مكبر صوت"
     else -> "جهاز آخر"
 }
 
@@ -316,15 +333,15 @@ class TrackerService : Service() {
 
         val sb = StringBuilder()
         if (!btOn) {
-            sb.append("🔴 البلوتوث مغلق")
+            sb.append("البلوتوث مغلق")
         } else if (connected.isEmpty()) {
-            sb.append("🟡 البلوتوث مفتوح بدون أي اتصال")
+            sb.append("البلوتوث مفتوح بدون اتصال")
         } else {
             if (heads.isNotEmpty()) {
-                sb.append("🎧 سماعات متصلة: ")
+                sb.append("سماعات متصلة: ")
                     .append(heads.joinToString("، ") { nameOf(it) })
             } else {
-                sb.append("🔵 متصل بأجهزة ليست سماعات")
+                sb.append("متصل بأجهزة ليست سماعات")
             }
             if (others.isNotEmpty()) {
                 sb.append("\nأجهزة أخرى: ")
@@ -343,7 +360,7 @@ class TrackerService : Service() {
     private fun buildNotification(): Notification =
         Notification.Builder(this, "eartime")
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-            .setContentTitle("تتبع ساعات السماعة")
+            .setContentTitle("EarTime")
             .setContentText(statusLine.lines().first())
             .setOngoing(true)
             .build()
@@ -416,22 +433,22 @@ class ChartView(context: Context) : View(context) {
         textAlign = Paint.Align.CENTER
     }
 
-    private var slotWidthPx: Float = dp(44f)
-    private var chartLeftPx: Float = dp(12f)
+    private var slotWidthPx: Float = dp(56f)
+    private var chartLeftPx: Float = dp(16f)
 
     fun setData(pts: List<ChartPoint>, chartMode: String) {
         points = pts
         mode = chartMode
         selectedIndex = pts.indexOfLast { it.valueMs > 0L }.takeIf { it >= 0 } ?: (pts.size - 1)
-        val minW = maxOf(resources.displayMetrics.widthPixels - dp(56f), pts.size * dp(38f))
-        slotWidthPx = if (pts.isEmpty()) dp(40f) else maxOf(dp(36f), minW / pts.size)
+        val availW = (resources.displayMetrics.widthPixels - dp(64f)).coerceAtLeast(dp(240f))
+        slotWidthPx = if (pts.isEmpty()) dp(52f) else maxOf(dp(52f), availW / pts.size)
         requestLayout()
         invalidate()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val totalW = (chartLeftPx * 2f + points.size * slotWidthPx).toInt()
-        val desiredH = dp(220f).toInt()
+        val desiredH = dp(225f).toInt()
         setMeasuredDimension(maxOf(totalW, MeasureSpec.getSize(widthMeasureSpec)), desiredH)
     }
 
@@ -453,18 +470,19 @@ class ChartView(context: Context) : View(context) {
         super.onDraw(canvas)
         if (points.isEmpty()) return
 
-        val topPad = dp(34f)
-        val bottomPad = dp(30f)
+        val topPad = dp(36f)
+        val bottomPad = dp(34f)
         val chartH = (height - topPad - bottomPad).coerceAtLeast(dp(40f))
         val maxVal = maxOf(points.maxOf { it.valueMs }, 1L).toFloat()
 
-        // خطوط أفقية مرجعية
         for (i in 0..3) {
             val y = topPad + chartH * (i / 3f)
             canvas.drawLine(chartLeftPx, y, width - chartLeftPx, y, gridPaint)
         }
 
         val coords = ArrayList<Pair<Float, Float>>(points.size)
+        val step = maxOf(1, (points.size / 7).coerceAtLeast(1))
+
         for (i in points.indices) {
             val cx = chartLeftPx + i * slotWidthPx + slotWidthPx / 2f
             val ratio = (points[i].valueMs / maxVal).coerceIn(0f, 1f)
@@ -472,16 +490,15 @@ class ChartView(context: Context) : View(context) {
             coords.add(cx to cy)
 
             if (mode == "bar") {
-                val bw = minOf(slotWidthPx * 0.62f, dp(26f))
+                val bw = minOf(slotWidthPx * 0.56f, dp(26f))
                 val rectTop = if (points[i].valueMs == 0L) topPad + chartH - dp(2f) else cy
                 val rect = RectF(cx - bw / 2f, rectTop, cx + bw / 2f, topPad + chartH)
                 val paint = if (i == selectedIndex) barSelectedPaint else barPaint
                 canvas.drawRoundRect(rect, dp(5f), dp(5f), paint)
             }
 
-            val showLabel = points.size <= 14 || i % 3 == 0 || i == selectedIndex
-            if (showLabel) {
-                canvas.drawText(points[i].label, cx, height - dp(10f), labelPaint)
+            if (points.size <= 7 || i % step == 0 || i == selectedIndex) {
+                canvas.drawText(points[i].label, cx, height - dp(12f), labelPaint)
             }
         }
 
@@ -511,15 +528,14 @@ class ChartView(context: Context) : View(context) {
             }
         }
 
-        // شارة توضيحية للعنصر المحدد
         if (selectedIndex in points.indices) {
             val pt = points[selectedIndex]
             val cx = coords[selectedIndex].first.coerceIn(dp(64f), width - dp(64f))
             val text = "${pt.label}: ${pt.detail}"
             val boxW = maxOf(infoTextPaint.measureText(text) + dp(20f), dp(80f))
-            val boxRect = RectF(cx - boxW / 2f, dp(4f), cx + boxW / 2f, dp(26f))
+            val boxRect = RectF(cx - boxW / 2f, dp(4f), cx + boxW / 2f, dp(27f))
             canvas.drawRoundRect(boxRect, dp(10f), dp(10f), infoBgPaint)
-            canvas.drawText(text, cx, dp(19f), infoTextPaint)
+            canvas.drawText(text, cx, dp(20f), infoTextPaint)
         }
     }
 }
@@ -531,18 +547,18 @@ class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var statusTv: TextView
     private lateinit var devicesBox: LinearLayout
+    private lateinit var fromBtn: Button
+    private lateinit var toBtn: Button
     private lateinit var periodTv: TextView
     private lateinit var summaryTv: TextView
     private lateinit var listTv: TextView
-    private lateinit var periodEt: EditText
     private lateinit var chartView: ChartView
-    private lateinit var chartScroll: HorizontalScrollView
     private lateinit var barBtn: Button
     private lateinit var lineBtn: Button
-    private val modeButtons = LinkedHashMap<String, Button>()
 
     private var lastDevices = "__init__"
-    private val dayFmt = SimpleDateFormat("EEE d/M", Locale("ar"))
+    private val dateFmt = SimpleDateFormat("yyyy/MM/dd", Locale.US)
+    private val shortDayFmt = SimpleDateFormat("d/M", Locale.US)
     private val monthFmt = SimpleDateFormat("MMM", Locale("ar"))
 
     private val tick = object : Runnable {
@@ -585,12 +601,33 @@ class MainActivity : Activity() {
             setStroke(dp(1), Color.parseColor(if (active) "#0F766E" else "#CBD5E1"))
         }
         btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#0F172A"))
-        btn.textSize = 13f
-        btn.setPadding(dp(14), dp(8), dp(14), dp(8))
-        (btn.layoutParams as? LinearLayout.LayoutParams)?.let {
-            it.marginEnd = dp(6)
-            btn.layoutParams = it
-        }
+        btn.textSize = 13.5f
+        btn.setPadding(dp(12), dp(10), dp(12), dp(10))
+    }
+
+    private fun pickDate(isStart: Boolean) {
+        val initialMs = if (isStart) Store.rangeStartDay(this) else Store.rangeEndDay(this)
+        val cal = Calendar.getInstance().apply { timeInMillis = initialMs }
+        DatePickerDialog(
+            this,
+            { _, year, month, dayOfMonth ->
+                val picked = Calendar.getInstance().apply {
+                    set(year, month, dayOfMonth, 0, 0, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
+                val startMs = Store.rangeStartDay(this)
+                val endMs = Store.rangeEndDay(this)
+                if (isStart) {
+                    Store.setRange(this, picked, maxOf(picked, endMs))
+                } else {
+                    Store.setRange(this, minOf(startMs, picked), picked)
+                }
+                refresh()
+            },
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH),
+            cal.get(Calendar.DAY_OF_MONTH)
+        ).show()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -605,7 +642,7 @@ class MainActivity : Activity() {
 
         // العنوان + الحالة
         val headerCard = card("#FFFFFF")
-        headerCard.addView(tv(24f, true).apply { text = "ساعات السماعة" })
+        headerCard.addView(tv(24f, true).apply { text = "EarTime" })
         statusTv = tv(14.5f, colorHex = "#334155").also { headerCard.addView(it) }
         devicesBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -614,46 +651,54 @@ class MainActivity : Activity() {
         headerCard.addView(devicesBox)
         root.addView(headerCard)
 
-        // بطاقة المخطط والتحكم
+        // بطاقة اختيار النطاق (من - إلى) + المخطط
         val chartCard = card("#FFFFFF")
-        val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val modes = listOf(
-            "day" to "اليوم (24 ساعة)",
-            "week" to "الأسبوع (7 أيام)",
-            "month" to "الشهر (30 يوم)",
-            "year" to "السنة (12 شهر)"
-        )
-        for ((key, label) in modes) {
-            val b = Button(this).apply {
-                text = label
-                setOnClickListener {
-                    Store.setViewMode(this@MainActivity, key)
-                    refresh()
-                }
-            }
-            modeButtons[key] = b
-            modeRow.addView(b)
-        }
-        chartCard.addView(HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(modeRow)
-        })
-
-        // تبديل أعمدة / منحنى + مدة مخصصة
-        val toggleRow = LinearLayout(this).apply {
+        val rangeBox = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(10), 0, dp(8))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.parseColor("#F1F5F9"))
+                setStroke(dp(1), Color.parseColor("#CBD5E1"))
+            }
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
+        fromBtn = Button(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { pickDate(true) }
+        }
+        val sepTv = tv(14f, true, "#475569").apply {
+            text = " → "
+            setPadding(dp(6), 0, dp(6), 0)
+        }
+        toBtn = Button(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { pickDate(false) }
+        }
+        rangeBox.addView(fromBtn)
+        rangeBox.addView(sepTv)
+        rangeBox.addView(toBtn)
+        chartCard.addView(rangeBox)
+
+        val toggleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, dp(6))
         }
         barBtn = Button(this).apply {
-            text = "▮ أعمدة"
+            text = "أعمدة"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
             setOnClickListener {
                 Store.setChartType(this@MainActivity, "bar")
                 refresh()
             }
         }
         lineBtn = Button(this).apply {
-            text = "📈 منحنى"
+            text = "منحنى"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(6)
+            }
             setOnClickListener {
                 Store.setChartType(this@MainActivity, "line")
                 refresh()
@@ -661,45 +706,19 @@ class MainActivity : Activity() {
         }
         toggleRow.addView(barBtn)
         toggleRow.addView(lineBtn)
-
-        periodEt = EditText(this).apply {
-            hint = "أيام"
-            textDirection = View.TEXT_DIRECTION_LTR
-            textAlignment = View.TEXT_ALIGNMENT_CENTER
-            inputType = InputType.TYPE_CLASS_NUMBER
-            setBackgroundColor(Color.parseColor("#F1F5F9"))
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(6)
-            }
-        }
-        val customBtn = Button(this).apply {
-            text = "مخصص"
-            setOnClickListener {
-                val n = periodEt.text.toString().trim().toIntOrNull()
-                if (n != null && n in 1..365) {
-                    Store.setCustomDays(this@MainActivity, n)
-                    Store.setViewMode(this@MainActivity, "custom")
-                    refresh()
-                }
-            }
-        }
-        toggleRow.addView(periodEt)
-        toggleRow.addView(customBtn)
         chartCard.addView(toggleRow)
 
-        periodTv = tv(14f, true, "#0F766E").also { chartCard.addView(it) }
+        periodTv = tv(13.5f, true, "#0F766E").also { chartCard.addView(it) }
         chartView = ChartView(this)
-        chartScroll = HorizontalScrollView(this).apply {
+        chartCard.addView(HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             addView(chartView)
-        }
-        chartCard.addView(chartScroll)
+        })
         root.addView(chartCard)
 
         // بطاقة الملخص والتفاصيل
         val statsCard = card("#FFFFFF")
-        summaryTv = tv(17f, true, "#0F172A").also { statsCard.addView(it) }
+        summaryTv = tv(16f, true, "#0F172A").also { statsCard.addView(it) }
         listTv = tv(13.5f, colorHex = "#334155").also {
             it.setLineSpacing(dp(5).toFloat(), 1f)
             statsCard.addView(it)
@@ -804,93 +823,79 @@ class MainActivity : Activity() {
             rebuildDevices(devs)
         }
 
-        val viewMode = Store.viewMode(this)
+        val startDay = Store.rangeStartDay(this)
+        val endDay = Store.rangeEndDay(this)
+        fromBtn.text = "من: ${dateFmt.format(Date(startDay))}"
+        toBtn.text = "إلى: ${dateFmt.format(Date(endDay))}"
+        stylePillButton(fromBtn, false)
+        stylePillButton(toBtn, false)
+
         val chartType = Store.chartType(this)
-        for ((k, b) in modeButtons) stylePillButton(b, k == viewMode)
         stylePillButton(barBtn, chartType == "bar")
         stylePillButton(lineBtn, chartType == "line")
 
         val list = Store.sessions(this)
-        val todayCal = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-        }
-        val todayStart = todayCal.timeInMillis
+        val dayCount = (((endDay - startDay) / 86_400_000L).toInt() + 1).coerceAtLeast(1)
 
         val points = ArrayList<ChartPoint>()
         val lines = StringBuilder()
         var totalMs = 0L
         var volSum = 0L
         var volCnt = 0L
-        var divisorDays = 1
 
-        when (viewMode) {
-            "day" -> {
-                periodTv.text = "العرض: اليوم (عمود لكل ساعة)"
-                divisorDays = 1
-                val v = Store.volume(this, todayStart)
-                volSum = v[0]; volCnt = v[1]
-                for (h in 0..23) {
-                    val c = Calendar.getInstance().apply {
-                        timeInMillis = todayStart
-                        set(Calendar.HOUR_OF_DAY, h)
-                    }
-                    val from = c.timeInMillis
-                    val to = from + 3_600_000L
-                    val t = Store.total(list, from, to)
-                    totalMs += t
-                    val lbl = String.format(Locale.US, "%02d", h)
-                    points.add(ChartPoint(lbl, t, fmt(t)))
-                    if (t > 0L) lines.append("$lbl:00 — ${fmt(t)}\n")
-                }
+        if (dayCount == 1) {
+            periodTv.text = "العرض: ساعة بساعة ليوم ${dateFmt.format(Date(startDay))}"
+            val v = Store.volume(this, startDay)
+            volSum = v[0]; volCnt = v[1]
+            for (h in 0..23) {
+                val from = startDay + h * 3_600_000L
+                val to = from + 3_600_000L
+                val t = Store.total(list, from, to)
+                totalMs += t
+                val lbl = String.format(Locale.US, "%02d", h)
+                points.add(ChartPoint(lbl, t, fmt(t)))
+                if (t > 0L) lines.append("$lbl:00 — ${fmt(t)}\n")
             }
-            "year" -> {
-                periodTv.text = "العرض: السنة (عمود لكل شهر)"
-                val year = todayCal.get(Calendar.YEAR)
-                divisorDays = maxOf(1, todayCal.get(Calendar.DAY_OF_YEAR))
-                for (m in 0..11) {
-                    val startC = Calendar.getInstance().apply {
-                        set(year, m, 1, 0, 0, 0); set(Calendar.MILLISECOND, 0)
-                    }
-                    val endC = (startC.clone() as Calendar).apply { add(Calendar.MONTH, 1) }
-                    val t = Store.total(list, startC.timeInMillis, endC.timeInMillis)
-                    totalMs += t
-                    val lbl = monthFmt.format(Date(startC.timeInMillis))
-                    points.add(ChartPoint(lbl, t, fmt(t)))
-                    lines.append("$lbl — ${fmt(t)}\n")
-                }
+        } else if (dayCount <= 90) {
+            periodTv.text = "العرض: يوم بيوم ($dayCount أيام)"
+            for (i in 0 until dayCount) {
+                val from = startDay + i * 86_400_000L
+                val to = from + 86_400_000L
+                val t = Store.total(list, from, to)
+                val v = Store.volume(this, from)
+                totalMs += t
+                volSum += v[0]; volCnt += v[1]
+                val lbl = shortDayFmt.format(Date(from))
+                points.add(ChartPoint(lbl, t, fmt(t)))
+                val volTxt = if (v[1] > 0) " • صوت ${v[0] / v[1]}%" else ""
+                lines.append("${dateFmt.format(Date(from))} — ${fmt(t)}$volTxt\n")
             }
-            else -> {
-                val days = if (viewMode == "month") 30 else if (viewMode == "custom") Store.customDays(this) else 7
-                divisorDays = days
-                periodTv.text = if (viewMode == "month") "العرض: آخر 30 يوم (عمود لكل يوم)"
-                else if (viewMode == "custom") "العرض: آخر $days يوم"
-                else "العرض: آخر 7 أيام (عمود لكل يوم)"
-
-                for (i in (days - 1) downTo 0) {
-                    val c = Calendar.getInstance().apply {
-                        timeInMillis = todayStart
-                        add(Calendar.DAY_OF_YEAR, -i)
-                    }
-                    val from = c.timeInMillis
-                    val to = from + 86_400_000L
-                    val t = Store.total(list, from, to)
-                    val v = Store.volume(this, from)
-                    totalMs += t
-                    volSum += v[0]; volCnt += v[1]
-                    val lbl = dayFmt.format(Date(from))
-                    points.add(ChartPoint(lbl, t, fmt(t)))
-                    val volTxt = if (v[1] > 0) " • 🔊 ${v[0] / v[1]}%" else ""
-                    lines.append("$lbl — ${fmt(t)}$volTxt\n")
-                }
+        } else {
+            periodTv.text = "العرض: شهر بشهر"
+            val cur = Calendar.getInstance().apply {
+                timeInMillis = startDay
+                set(Calendar.DAY_OF_MONTH, 1)
+            }
+            val endCal = Calendar.getInstance().apply { timeInMillis = endDay }
+            while (!cur.after(endCal)) {
+                val mStart = cur.timeInMillis
+                val next = (cur.clone() as Calendar).apply { add(Calendar.MONTH, 1) }
+                val from = maxOf(mStart, startDay)
+                val to = minOf(next.timeInMillis, endDay + 86_400_000L)
+                val t = Store.total(list, from, to)
+                totalMs += t
+                val lbl = monthFmt.format(Date(mStart))
+                points.add(ChartPoint(lbl, t, fmt(t)))
+                lines.append("$lbl ${cur.get(Calendar.YEAR)} — ${fmt(t)}\n")
+                cur.add(Calendar.MONTH, 1)
             }
         }
 
         chartView.setData(points, chartType)
 
         val avgVol = if (volCnt > 0) "${volSum / volCnt}%" else "—"
-        summaryTv.text = "الإجمالي: ${fmt(totalMs)}  |  المتوسط اليومي: ${fmt(totalMs / divisorDays)}  |  الصوت: $avgVol"
-        val body = lines.toString().trim().ifEmpty { "لا توجد جلسات مسجلة في هذه المدة." }
+        summaryTv.text = "الإجمالي: ${fmt(totalMs)} | المتوسط اليومي: ${fmt(totalMs / dayCount)} | الصوت: $avgVol"
+        val body = lines.toString().trim().ifEmpty { "لا توجد جلسات مسجلة في هذا النطاق." }
         if (listTv.text.toString() != body) listTv.text = body
     }
 }
