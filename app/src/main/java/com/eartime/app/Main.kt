@@ -34,10 +34,10 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import android.widget.Button
@@ -582,7 +582,7 @@ class ChartView(context: Context) : View(context) {
         if (pts.isEmpty()) {
             selectedIndex = -1
         } else if (selectedIndex !in pts.indices) {
-            selectedIndex = pts.indexOfLast { it.valueMs > 0L }.takeIf { it >= 0 } ?: (pts.size - 1)
+            selectedIndex = pts.size - 1
         }
         val availW = (resources.displayMetrics.widthPixels - dp(64f)).coerceAtLeast(dp(240f))
         slotWidthPx = if (pts.isEmpty()) dp(52f) else maxOf(dp(52f), availW / pts.size)
@@ -788,7 +788,7 @@ data class AnalyticsSummary(
 )
 
 // ================================================================
-// الشاشة الرئيسية: 3 صفحات كاملة مستقلة + انتقال سلس + شريط نقاط سفلي ثابت
+// الشاشة الرئيسية: 3 صفحات كاملة مستقلة + سحب حيّ متوافق مع RTL/LTR
 // ================================================================
 class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
@@ -803,6 +803,7 @@ class MainActivity : Activity() {
     // عناصر الصفحة 1
     private lateinit var chartCard: LinearLayout
     private lateinit var ringsCard: LinearLayout
+    private lateinit var chartScrollView: HorizontalScrollView
     private lateinit var statusTv: TextView
     private lateinit var devicesBox: LinearLayout
     private lateinit var fromBtn: Button
@@ -838,34 +839,21 @@ class MainActivity : Activity() {
     private var ringIndex = 0
     private var ringItems: List<RingStat> = emptyList()
     private var lastDevices = "__init__"
+    private var lastChartRangeKey = ""
 
     private val dateFmt = SimpleDateFormat("yyyy/MM/dd", Locale.US)
     private val shortDayFmt = SimpleDateFormat("d/M", Locale.US)
     private val monthFmt = SimpleDateFormat("MMM", Locale.US)
 
+    private val touchSlop by lazy { ViewConfiguration.get(this).scaledTouchSlop }
     private var swipeStartX = 0f
     private var swipeStartY = 0f
-    private var swipeConsumed = false
+    private var isDraggingPage = false
+    private var dragTargetPage = -1
     private var blockPageSwipe = false
     private var ringSwipeActive = false
     private var ringSwipeTriggered = false
     private val tempRect = Rect()
-
-    private val gestureDetector by lazy {
-        GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
-            override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
-                if (blockPageSwipe || isAnimatingPage || e1 == null) return false
-                val dx = e2.x - e1.x
-                val dy = e2.y - e1.y
-                if (Math.abs(dx) > Math.abs(dy) * 1.4f && Math.abs(dx) > dp(60)) {
-                    swipeConsumed = true
-                    goToPage(if (dx < 0) (currentPage + 1) % 3 else (currentPage + 2) % 3, animated = true)
-                    return true
-                }
-                return false
-            }
-        })
-    }
 
     private val tick = object : Runnable {
         override fun run() {
@@ -925,40 +913,147 @@ class MainActivity : Activity() {
         styleRingButtons(ThemeManager.resolve(this, Store.themeMode(this)))
     }
 
-    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (ev.action == MotionEvent.ACTION_DOWN) {
-            swipeStartX = ev.x
-            swipeStartY = ev.y
-            swipeConsumed = false
-            ringSwipeTriggered = false
-            val inChart = currentPage == 0 && isInsideView(if (::chartCard.isInitialized) chartCard else null, ev.rawX, ev.rawY)
-            val inRings = currentPage == 0 && isInsideView(if (::ringsCard.isInitialized) ringsCard else null, ev.rawX, ev.rawY)
-            blockPageSwipe = inChart || inRings
-            ringSwipeActive = inRings
-        } else if (ev.action == MotionEvent.ACTION_MOVE && ringSwipeActive && !ringSwipeTriggered && ringItems.isNotEmpty()) {
-            val dx = ev.x - swipeStartX
-            val dy = ev.y - swipeStartY
-            if (Math.abs(dx) > dp(42) && Math.abs(dx) > Math.abs(dy) * 1.3f) {
-                ringSwipeTriggered = true
-                selectRing(if (dx < 0) ringIndex + 1 else ringIndex - 1)
-            }
+    // في العربية (RTL): الصفحة التالية تقع يساراً (إلى اليسار من الرئيسية).
+    // السحب لليسار (dx < 0) يفتح الصفحة التالية؛ السحب لليمين (dx > 0) يرجع للسابقة.
+    private fun targetPageForDelta(dx: Float, lang: String): Int {
+        val isRtl = lang != "en"
+        val step = if (isRtl) {
+            if (dx < 0f) 1 else -1
+        } else {
+            if (dx < 0f) 1 else -1
         }
+        return (currentPage + step + 3) % 3
+    }
 
-        if (!blockPageSwipe && !isAnimatingPage) {
-            gestureDetector.onTouchEvent(ev)
-            if (ev.action == MotionEvent.ACTION_UP && !swipeConsumed) {
+    private fun resetDragPages() {
+        pages.forEachIndexed { idx, pg ->
+            pg.animate().cancel()
+            pg.visibility = if (idx == currentPage) View.VISIBLE else View.GONE
+            pg.translationX = 0f
+            pg.alpha = if (idx == currentPage) 1f else 0f
+        }
+        isDraggingPage = false
+        dragTargetPage = -1
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        val lang = Store.lang(this)
+        val isRtl = lang != "en"
+        val widthPx = pagerViewport.width.takeIf { it > 0 }?.toFloat()
+            ?: resources.displayMetrics.widthPixels.toFloat()
+
+        when (ev.action) {
+            MotionEvent.ACTION_DOWN -> {
+                swipeStartX = ev.x
+                swipeStartY = ev.y
+                isDraggingPage = false
+                dragTargetPage = -1
+                ringSwipeTriggered = false
+                val inChart = currentPage == 0 && isInsideView(if (::chartCard.isInitialized) chartCard else null, ev.rawX, ev.rawY)
+                val inRings = currentPage == 0 && isInsideView(if (::ringsCard.isInitialized) ringsCard else null, ev.rawX, ev.rawY)
+                blockPageSwipe = inChart || inRings
+                ringSwipeActive = inRings
+            }
+
+            MotionEvent.ACTION_MOVE -> {
                 val dx = ev.x - swipeStartX
                 val dy = ev.y - swipeStartY
-                if (Math.abs(dx) > dp(95) && Math.abs(dx) > Math.abs(dy) * 1.6f) {
-                    goToPage(if (dx < 0) (currentPage + 1) % 3 else (currentPage + 2) % 3, animated = true)
+
+                if (ringSwipeActive && !ringSwipeTriggered && ringItems.isNotEmpty()) {
+                    if (Math.abs(dx) > dp(42) && Math.abs(dx) > Math.abs(dy) * 1.3f) {
+                        ringSwipeTriggered = true
+                        selectRing(if (dx < 0) ringIndex + 1 else ringIndex - 1)
+                    }
+                }
+
+                if (!blockPageSwipe && !isAnimatingPage && !isDraggingPage &&
+                    Math.abs(dx) > touchSlop * 1.4f && Math.abs(dx) > Math.abs(dy) * 1.6f
+                ) {
+                    isDraggingPage = true
+                    dragTargetPage = targetPageForDelta(dx, lang)
+                    val incoming = pages[dragTargetPage]
+                    incoming.visibility = View.VISIBLE
+                    incoming.alpha = 1f
+                    incoming.bringToFront()
+                }
+
+                if (isDraggingPage && dragTargetPage in pages.indices) {
+                    val current = pages[currentPage]
+                    val incoming = pages[dragTargetPage]
+                    val clampedDx = dx.coerceIn(-widthPx, widthPx)
+                    current.translationX = clampedDx
+                    val incomingOffset = if (clampedDx < 0f) clampedDx + widthPx else clampedDx - widthPx
+                    incoming.translationX = incomingOffset
+                    return true
                 }
             }
-        }
 
-        if (ev.action == MotionEvent.ACTION_UP || ev.action == MotionEvent.ACTION_CANCEL) {
-            blockPageSwipe = false
-            ringSwipeActive = false
-            ringSwipeTriggered = false
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (isDraggingPage && dragTargetPage in pages.indices) {
+                    val dx = ev.x - swipeStartX
+                    val commit = Math.abs(dx) > widthPx * 0.24f
+                    val current = pages[currentPage]
+                    val incoming = pages[dragTargetPage]
+                    val nextPage = dragTargetPage
+
+                    isAnimatingPage = true
+                    val interp = DecelerateInterpolator(2.2f)
+                    val dur = 190L
+
+                    if (commit) {
+                        val exitX = if (dx < 0f) -widthPx else widthPx
+                        current.animate()
+                            .translationX(exitX)
+                            .setDuration(dur)
+                            .setInterpolator(interp)
+                            .withEndAction {
+                                current.visibility = View.GONE
+                                current.translationX = 0f
+                            }
+                            .start()
+                        incoming.animate()
+                            .translationX(0f)
+                            .setDuration(dur)
+                            .setInterpolator(interp)
+                            .withEndAction {
+                                currentPage = nextPage
+                                Store.setCurrentPage(this, currentPage)
+                                isDraggingPage = false
+                                dragTargetPage = -1
+                                isAnimatingPage = false
+                                updateBottomDots(ThemeManager.resolve(this, Store.themeMode(this)), lang)
+                            }
+                            .start()
+                    } else {
+                        val cancelX = if (dx < 0f) widthPx else -widthPx
+                        current.animate()
+                            .translationX(0f)
+                            .setDuration(dur)
+                            .setInterpolator(interp)
+                            .start()
+                        incoming.animate()
+                            .translationX(cancelX)
+                            .setDuration(dur)
+                            .setInterpolator(interp)
+                            .withEndAction {
+                                incoming.visibility = View.GONE
+                                incoming.translationX = 0f
+                                isDraggingPage = false
+                                dragTargetPage = -1
+                                isAnimatingPage = false
+                            }
+                            .start()
+                    }
+                    blockPageSwipe = false
+                    ringSwipeActive = false
+                    ringSwipeTriggered = false
+                    return true
+                }
+
+                blockPageSwipe = false
+                ringSwipeActive = false
+                ringSwipeTriggered = false
+            }
         }
         return super.dispatchTouchEvent(ev)
     }
@@ -969,11 +1064,7 @@ class MainActivity : Activity() {
         val palette = ThemeManager.resolve(this, Store.themeMode(this))
 
         if (target == currentPage && !animated) {
-            pages.forEachIndexed { i, pg ->
-                pg.visibility = if (i == target) View.VISIBLE else View.GONE
-                pg.translationX = 0f
-                pg.alpha = if (i == target) 1f else 0f
-            }
+            resetDragPages()
             updateBottomDots(palette, lang)
             return
         }
@@ -993,9 +1084,9 @@ class MainActivity : Activity() {
         val widthPx = pagerViewport.width.takeIf { it > 0 }?.toFloat()
             ?: resources.displayMetrics.widthPixels.toFloat()
 
-        // اتجاه السحب: للأمام يدخل من اليمين في LTR ومن اليسار في RTL
         val isRtl = lang != "en"
         val forward = target > prev
+        // في العربية (RTL) الصفحة التالية يساراً فتدخل من اليسار (-widthPx) وتخرج لليمين (+widthPx)
         val enterSign = if (isRtl) (if (forward) -1f else 1f) else (if (forward) 1f else -1f)
         val exitSign = -enterSign
 
@@ -1004,28 +1095,25 @@ class MainActivity : Activity() {
         newPage.animate().cancel()
 
         newPage.visibility = View.VISIBLE
-        newPage.translationX = widthPx * enterSign * 0.45f
-        newPage.alpha = 0.35f
+        newPage.translationX = widthPx * enterSign
+        newPage.alpha = 1f
         newPage.bringToFront()
 
-        val interp = DecelerateInterpolator(1.8f)
-        val dur = 220L
+        val interp = DecelerateInterpolator(2.2f)
+        val dur = 210L
 
         oldPage.animate()
-            .translationX(widthPx * exitSign * 0.35f)
-            .alpha(0f)
+            .translationX(widthPx * exitSign)
             .setDuration(dur)
             .setInterpolator(interp)
             .withEndAction {
                 oldPage.visibility = View.GONE
                 oldPage.translationX = 0f
-                oldPage.alpha = 1f
             }
             .start()
 
         newPage.animate()
             .translationX(0f)
-            .alpha(1f)
             .setDuration(dur)
             .setInterpolator(interp)
             .withEndAction {
@@ -1088,6 +1176,8 @@ class MainActivity : Activity() {
 
         setContentView(shell)
         isAnimatingPage = false
+        isDraggingPage = false
+        lastChartRangeKey = ""
         updateBottomDots(p, lang)
         refresh()
     }
@@ -1169,11 +1259,12 @@ class MainActivity : Activity() {
         chartCard.addView(modeBtn)
 
         chartView = ChartView(this).apply { applyPalette(p) }
-        chartCard.addView(HorizontalScrollView(this).apply {
+        chartScrollView = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             layoutDirection = View.LAYOUT_DIRECTION_LTR
             addView(chartView)
-        })
+        }
+        chartCard.addView(chartScrollView)
         root.addView(chartCard)
 
         ringsCard = card(p)
@@ -1475,6 +1566,7 @@ class MainActivity : Activity() {
                     Store.setViewMode(this@MainActivity, key)
                     val start = Store.computedStartForMode(today, key)
                     Store.setRange(this@MainActivity, start, today, anchoredToToday = true)
+                    lastChartRangeKey = ""
                     refresh()
                     dialog.dismiss()
                 }
@@ -1502,6 +1594,7 @@ class MainActivity : Activity() {
                 val endMs = Store.rangeEndDay(this)
                 if (isStart) Store.setRange(this, picked, maxOf(picked, endMs), anchoredToToday = false)
                 else Store.setRange(this, minOf(startMs, picked), picked, anchoredToToday = false)
+                lastChartRangeKey = ""
                 refresh()
             },
             cal.get(Calendar.YEAR),
@@ -1623,7 +1716,8 @@ class MainActivity : Activity() {
         val chartType = Store.chartType(this)
         stylePillButton(barBtn, chartType == "bar", p)
         stylePillButton(lineBtn, chartType == "line", p)
-        modeBtn.text = "${Strings.viewPrefix(lang)}: ${Strings.modeName(lang, Store.viewMode(this))}  ▾"
+        val viewMode = Store.viewMode(this)
+        modeBtn.text = "${Strings.viewPrefix(lang)}: ${Strings.modeName(lang, viewMode)}  ▾"
 
         val list = Store.sessions(this)
         val dayCount = (((endDay - startDay) / 86_400_000L).toInt() + 1).coerceAtLeast(1)
@@ -1636,7 +1730,7 @@ class MainActivity : Activity() {
         var peakLabel = "—"
         var overDays = 0
 
-        if (Store.viewMode(this) == "daily" && dayCount == 1) {
+        if (viewMode == "daily" && dayCount == 1) {
             val v = Store.volume(this, startDay)
             volSum = v[0]; volCnt = v[1]
             for (h in 0..23) {
@@ -1685,7 +1779,16 @@ class MainActivity : Activity() {
             }
         }
 
+        val rangeKey = "$viewMode|$startDay|$endDay|$chartType"
+        val shouldScrollToEnd = rangeKey != lastChartRangeKey
+        lastChartRangeKey = rangeKey
+
         chartView.setData(points, chartType)
+        if (shouldScrollToEnd) {
+            chartScrollView.post {
+                chartScrollView.scrollTo(chartView.width, 0)
+            }
+        }
 
         val daysSinceInstall = (((Store.todayStart() - Store.installDayStart(this)) / 86_400_000L).toInt() + 1)
             .coerceAtLeast(1)
