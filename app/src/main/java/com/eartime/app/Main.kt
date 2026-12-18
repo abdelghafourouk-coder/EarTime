@@ -39,7 +39,9 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -577,7 +579,11 @@ class ChartView(context: Context) : View(context) {
     fun setData(pts: List<ChartPoint>, chartMode: String) {
         points = pts
         mode = chartMode
-        selectedIndex = pts.indexOfLast { it.valueMs > 0L }.takeIf { it >= 0 } ?: (pts.size - 1)
+        if (pts.isEmpty()) {
+            selectedIndex = -1
+        } else if (selectedIndex !in pts.indices) {
+            selectedIndex = pts.indexOfLast { it.valueMs > 0L }.takeIf { it >= 0 } ?: (pts.size - 1)
+        }
         val availW = (resources.displayMetrics.widthPixels - dp(64f)).coerceAtLeast(dp(240f))
         slotWidthPx = if (pts.isEmpty()) dp(52f) else maxOf(dp(52f), availW / pts.size)
         requestLayout()
@@ -591,12 +597,14 @@ class ChartView(context: Context) : View(context) {
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (event.action == MotionEvent.ACTION_DOWN || event.action == MotionEvent.ACTION_UP) {
+        if (event.action == MotionEvent.ACTION_DOWN || event.action == MotionEvent.ACTION_MOVE || event.action == MotionEvent.ACTION_UP) {
             if (points.isNotEmpty()) {
                 val idx = ((event.x - chartLeftPx) / slotWidthPx).toInt()
                 if (idx in points.indices) {
-                    selectedIndex = idx
-                    invalidate()
+                    if (selectedIndex != idx) {
+                        selectedIndex = idx
+                        invalidate()
+                    }
                     return true
                 }
             }
@@ -665,12 +673,17 @@ class ChartView(context: Context) : View(context) {
 
         if (selectedIndex in points.indices) {
             val pt = points[selectedIndex]
-            val cx = coords[selectedIndex].first.coerceIn(dp(74f), width - dp(74f))
+            val targetX = coords[selectedIndex].first
             val text = pt.detail
-            val boxW = maxOf(infoTextPaint.measureText(text) + dp(24f), dp(68f))
+            val boxW = maxOf(infoTextPaint.measureText(text) + dp(24f), dp(64f))
+            val minCx = boxW / 2f + dp(6f)
+            val maxCx = (width - boxW / 2f - dp(6f)).coerceAtLeast(minCx)
+            val cx = targetX.coerceIn(minCx, maxCx)
             val boxRect = RectF(cx - boxW / 2f, dp(4f), cx + boxW / 2f, dp(27f))
             canvas.drawRoundRect(boxRect, dp(10f), dp(10f), infoBgPaint)
-            canvas.drawText(text, cx, dp(20f), infoTextPaint)
+            val fm = infoTextPaint.fontMetrics
+            val textY = boxRect.centerY() - (fm.ascent + fm.descent) / 2f
+            canvas.drawText(text, cx, textY, infoTextPaint)
         }
     }
 }
@@ -775,16 +788,17 @@ data class AnalyticsSummary(
 )
 
 // ================================================================
-// الشاشة الرئيسية: 3 صفحات كاملة مستقلة + شريط نقاط سفلي ثابت
+// الشاشة الرئيسية: 3 صفحات كاملة مستقلة + انتقال سلس + شريط نقاط سفلي ثابت
 // ================================================================
 class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
 
     private lateinit var shell: LinearLayout
-    private lateinit var pagerViewport: LinearLayout
+    private lateinit var pagerViewport: FrameLayout
     private lateinit var page1Scroll: ScrollView
     private lateinit var page2Scroll: ScrollView
     private lateinit var page3Scroll: ScrollView
+    private lateinit var pages: List<ScrollView>
 
     // عناصر الصفحة 1
     private lateinit var chartCard: LinearLayout
@@ -820,6 +834,7 @@ class MainActivity : Activity() {
     private val dotLabels = ArrayList<TextView>(3)
 
     private var currentPage = 0
+    private var isAnimatingPage = false
     private var ringIndex = 0
     private var ringItems: List<RingStat> = emptyList()
     private var lastDevices = "__init__"
@@ -832,17 +847,19 @@ class MainActivity : Activity() {
     private var swipeStartY = 0f
     private var swipeConsumed = false
     private var blockPageSwipe = false
+    private var ringSwipeActive = false
+    private var ringSwipeTriggered = false
     private val tempRect = Rect()
 
     private val gestureDetector by lazy {
         GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
-                if (blockPageSwipe || e1 == null) return false
+                if (blockPageSwipe || isAnimatingPage || e1 == null) return false
                 val dx = e2.x - e1.x
                 val dy = e2.y - e1.y
                 if (Math.abs(dx) > Math.abs(dy) * 1.4f && Math.abs(dx) > dp(60)) {
                     swipeConsumed = true
-                    goToPage(if (dx < 0) (currentPage + 1) % 3 else (currentPage + 2) % 3)
+                    goToPage(if (dx < 0) (currentPage + 1) % 3 else (currentPage + 2) % 3, animated = true)
                     return true
                 }
                 return false
@@ -901,41 +918,120 @@ class MainActivity : Activity() {
         } else false
     }
 
+    private fun selectRing(idx: Int) {
+        if (ringItems.isEmpty()) return
+        ringIndex = ((idx % ringItems.size) + ringItems.size) % ringItems.size
+        applyRing(ringItems[ringIndex])
+        styleRingButtons(ThemeManager.resolve(this, Store.themeMode(this)))
+    }
+
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (ev.action == MotionEvent.ACTION_DOWN) {
             swipeStartX = ev.x
             swipeStartY = ev.y
             swipeConsumed = false
-            blockPageSwipe = currentPage == 0 && (
-                isInsideView(if (::chartCard.isInitialized) chartCard else null, ev.rawX, ev.rawY) ||
-                isInsideView(if (::ringsCard.isInitialized) ringsCard else null, ev.rawX, ev.rawY)
-            )
+            ringSwipeTriggered = false
+            val inChart = currentPage == 0 && isInsideView(if (::chartCard.isInitialized) chartCard else null, ev.rawX, ev.rawY)
+            val inRings = currentPage == 0 && isInsideView(if (::ringsCard.isInitialized) ringsCard else null, ev.rawX, ev.rawY)
+            blockPageSwipe = inChart || inRings
+            ringSwipeActive = inRings
+        } else if (ev.action == MotionEvent.ACTION_MOVE && ringSwipeActive && !ringSwipeTriggered && ringItems.isNotEmpty()) {
+            val dx = ev.x - swipeStartX
+            val dy = ev.y - swipeStartY
+            if (Math.abs(dx) > dp(42) && Math.abs(dx) > Math.abs(dy) * 1.3f) {
+                ringSwipeTriggered = true
+                selectRing(if (dx < 0) ringIndex + 1 else ringIndex - 1)
+            }
         }
 
-        if (!blockPageSwipe) {
+        if (!blockPageSwipe && !isAnimatingPage) {
             gestureDetector.onTouchEvent(ev)
             if (ev.action == MotionEvent.ACTION_UP && !swipeConsumed) {
                 val dx = ev.x - swipeStartX
                 val dy = ev.y - swipeStartY
                 if (Math.abs(dx) > dp(95) && Math.abs(dx) > Math.abs(dy) * 1.6f) {
-                    goToPage(if (dx < 0) (currentPage + 1) % 3 else (currentPage + 2) % 3)
+                    goToPage(if (dx < 0) (currentPage + 1) % 3 else (currentPage + 2) % 3, animated = true)
                 }
             }
         }
 
         if (ev.action == MotionEvent.ACTION_UP || ev.action == MotionEvent.ACTION_CANCEL) {
             blockPageSwipe = false
+            ringSwipeActive = false
+            ringSwipeTriggered = false
         }
         return super.dispatchTouchEvent(ev)
     }
 
-    private fun goToPage(idx: Int) {
-        currentPage = idx.coerceIn(0, 2)
+    private fun goToPage(idx: Int, animated: Boolean = true) {
+        val target = idx.coerceIn(0, 2)
+        val lang = Store.lang(this)
+        val palette = ThemeManager.resolve(this, Store.themeMode(this))
+
+        if (target == currentPage && !animated) {
+            pages.forEachIndexed { i, pg ->
+                pg.visibility = if (i == target) View.VISIBLE else View.GONE
+                pg.translationX = 0f
+                pg.alpha = if (i == target) 1f else 0f
+            }
+            updateBottomDots(palette, lang)
+            return
+        }
+
+        if (target == currentPage || isAnimatingPage) {
+            updateBottomDots(palette, lang)
+            return
+        }
+
+        val prev = currentPage
+        currentPage = target
         Store.setCurrentPage(this, currentPage)
-        page1Scroll.visibility = if (currentPage == 0) View.VISIBLE else View.GONE
-        page2Scroll.visibility = if (currentPage == 1) View.VISIBLE else View.GONE
-        page3Scroll.visibility = if (currentPage == 2) View.VISIBLE else View.GONE
-        updateBottomDots(ThemeManager.resolve(this, Store.themeMode(this)), Store.lang(this))
+        updateBottomDots(palette, lang)
+
+        val oldPage = pages[prev]
+        val newPage = pages[target]
+        val widthPx = pagerViewport.width.takeIf { it > 0 }?.toFloat()
+            ?: resources.displayMetrics.widthPixels.toFloat()
+
+        // اتجاه السحب: للأمام يدخل من اليمين في LTR ومن اليسار في RTL
+        val isRtl = lang != "en"
+        val forward = target > prev
+        val enterSign = if (isRtl) (if (forward) -1f else 1f) else (if (forward) 1f else -1f)
+        val exitSign = -enterSign
+
+        isAnimatingPage = true
+        oldPage.animate().cancel()
+        newPage.animate().cancel()
+
+        newPage.visibility = View.VISIBLE
+        newPage.translationX = widthPx * enterSign * 0.45f
+        newPage.alpha = 0.35f
+        newPage.bringToFront()
+
+        val interp = DecelerateInterpolator(1.8f)
+        val dur = 220L
+
+        oldPage.animate()
+            .translationX(widthPx * exitSign * 0.35f)
+            .alpha(0f)
+            .setDuration(dur)
+            .setInterpolator(interp)
+            .withEndAction {
+                oldPage.visibility = View.GONE
+                oldPage.translationX = 0f
+                oldPage.alpha = 1f
+            }
+            .start()
+
+        newPage.animate()
+            .translationX(0f)
+            .alpha(1f)
+            .setDuration(dur)
+            .setInterpolator(interp)
+            .withEndAction {
+                isAnimatingPage = false
+            }
+            .start()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -963,8 +1059,7 @@ class MainActivity : Activity() {
             )
         }
 
-        pagerViewport = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        pagerViewport = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
@@ -975,12 +1070,16 @@ class MainActivity : Activity() {
         page1Scroll = buildPage1(lang, p)
         page2Scroll = buildPage2(lang, p)
         page3Scroll = buildPage3(lang, p)
+        pages = listOf(page1Scroll, page2Scroll, page3Scroll)
 
-        for (pg in listOf(page1Scroll, page2Scroll, page3Scroll)) {
-            pg.layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.MATCH_PARENT
+        pages.forEachIndexed { idx, pg ->
+            pg.layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
             )
+            pg.visibility = if (idx == currentPage) View.VISIBLE else View.GONE
+            pg.translationX = 0f
+            pg.alpha = if (idx == currentPage) 1f else 0f
             pagerViewport.addView(pg)
         }
 
@@ -988,7 +1087,8 @@ class MainActivity : Activity() {
         shell.addView(buildBottomDotsBar(lang, p))
 
         setContentView(shell)
-        goToPage(currentPage)
+        isAnimatingPage = false
+        updateBottomDots(p, lang)
         refresh()
     }
 
@@ -1071,6 +1171,7 @@ class MainActivity : Activity() {
         chartView = ChartView(this).apply { applyPalette(p) }
         chartCard.addView(HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             addView(chartView)
         })
         root.addView(chartCard)
@@ -1103,11 +1204,7 @@ class MainActivity : Activity() {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                     marginStart = dp(3); marginEnd = dp(3)
                 }
-                setOnClickListener {
-                    ringIndex = i
-                    if (i in ringItems.indices) applyRing(ringItems[i])
-                    styleRingButtons(ThemeManager.resolve(this@MainActivity, Store.themeMode(this@MainActivity)))
-                }
+                setOnClickListener { selectRing(i) }
             }
             ringBtns.add(b)
             ringRow.addView(b)
@@ -1289,7 +1386,7 @@ class MainActivity : Activity() {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                    setOnClickListener { goToPage(i) }
+                    setOnClickListener { goToPage(i, animated = true) }
                 }
                 val dot = View(this@MainActivity).apply {
                     layoutParams = LinearLayout.LayoutParams(dp(10), dp(10)).apply { bottomMargin = dp(4) }
