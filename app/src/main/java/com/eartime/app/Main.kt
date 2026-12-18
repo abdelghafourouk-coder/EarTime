@@ -1005,9 +1005,9 @@ class MainActivity : Activity() {
                     val incoming = pages[dragTargetPage]
                     val clampedDx = dx.coerceIn(-widthPx, widthPx)
                     current.translationX = clampedDx
-                    // سحب لليسار (clampedDx < 0) -> القادمة تدخل من اليسار (-widthPx + clampedDx)
-                    // سحب لليمين (clampedDx > 0) -> القادمة تدخل من اليمين (+widthPx + clampedDx)
-                    val incomingOffset = if (clampedDx < 0f) clampedDx - widthPx else clampedDx + widthPx
+                    // سحب لليسار (clampedDx < 0) -> القادمة تلتصق يسار الحالية: clampedDx + widthPx
+                    // سحب لليمين (clampedDx > 0) -> القادمة تلتصق يمين الحالية: clampedDx - widthPx
+                    val incomingOffset = if (clampedDx < 0f) clampedDx + widthPx else clampedDx - widthPx
                     incoming.translationX = incomingOffset
                     return true
                 }
@@ -1026,7 +1026,7 @@ class MainActivity : Activity() {
                     val dur = 190L
 
                     if (commit) {
-                        val exitX = if (dx < 0f) widthPx else -widthPx
+                        val exitX = if (dx < 0f) -widthPx else widthPx
                         current.animate()
                             .translationX(exitX)
                             .setDuration(dur)
@@ -1051,14 +1051,14 @@ class MainActivity : Activity() {
                             }
                             .start()
                     } else {
-                        val cancelX = if (dx < 0f) -widthPx else widthPx
+                        val cancelIncomingX = if (dx < 0f) widthPx else -widthPx
                         current.animate()
                             .translationX(0f)
                             .setDuration(dur)
                             .setInterpolator(interp)
                             .start()
                         incoming.animate()
-                            .translationX(cancelX)
+                            .translationX(cancelIncomingX)
                             .setDuration(dur)
                             .setInterpolator(interp)
                             .withEndAction {
@@ -1111,11 +1111,15 @@ class MainActivity : Activity() {
         val widthPx = pagerViewport.width.takeIf { it > 0 }?.toFloat()
             ?: resources.displayMetrics.widthPixels.toFloat()
 
-        // نفس منطق السحب الفيزيائي في كلتا اللغتين:
-        // الانتقال لصفحة برقم أعلى (أكثر يساراً في RTL / أكثر يميناً في LTR):
-        // القادمة تدخل من اليسار (-widthPx) والحالية تخرج لليمين (+widthPx)
+        val isRtl = lang != "en"
         val movingForward = target > prev
-        val enterX = if (movingForward) -widthPx else widthPx
+        // في RTL: الصفحة الأعلى رقماً يساراً فتدخل من اليسار (-widthPx) والحالية تخرج لليمين (+widthPx)
+        // في LTR: الصفحة الأعلى رقماً يميناً فتدخل من اليمين (+widthPx) والحالية تخرج لليسار (-widthPx)
+        val enterX = if (isRtl) {
+            if (movingForward) -widthPx else widthPx
+        } else {
+            if (movingForward) widthPx else -widthPx
+        }
         val exitX = -enterX
 
         isAnimatingPage = true
