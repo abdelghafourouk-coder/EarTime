@@ -77,12 +77,15 @@ object Store {
     fun heartbeat(c: Context) = p(c).edit().putLong("last_alive", System.currentTimeMillis()).apply()
     fun lastAlive(c: Context): Long = p(c).getLong("last_alive", 0L)
 
-    fun installTime(c: Context): Long {
-        val cur = p(c).getLong("install_ms", 0L)
+    fun installDayStart(c: Context): Long {
+        val cur = p(c).getLong("install_day_ms", 0L)
         if (cur > 0L) return cur
-        val now = System.currentTimeMillis()
-        p(c).edit().putLong("install_ms", now).apply()
-        return now
+        val dayStart = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        p(c).edit().putLong("install_day_ms", dayStart).apply()
+        return dayStart
     }
 
     fun sessions(c: Context): List<LongArray> {
@@ -140,22 +143,19 @@ object Store {
     fun force(c: Context, address: String): Int = p(c).getInt("force_$address", -1)
     fun setForce(c: Context, address: String, v: Int) = p(c).edit().putInt("force_$address", v).apply()
 
+    fun todayStart(): Long = Calendar.getInstance().apply {
+        set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+
     fun rangeStartDay(c: Context): Long {
         val saved = p(c).getLong("range_start", 0L)
-        if (saved > 0L) return saved
-        return Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
+        return if (saved > 0L) saved else todayStart()
     }
 
     fun rangeEndDay(c: Context): Long {
         val saved = p(c).getLong("range_end", 0L)
-        if (saved > 0L) return saved
-        return Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
+        return if (saved > 0L) saved else todayStart()
     }
 
     fun setRange(c: Context, startDay: Long, endDay: Long) {
@@ -163,6 +163,10 @@ object Store {
         val b = maxOf(startDay, endDay)
         p(c).edit().putLong("range_start", a).putLong("range_end", b).apply()
     }
+
+    // "daily" | "weekly" | "monthly" | "yearly"
+    fun viewMode(c: Context): String = p(c).getString("view_mode", "daily") ?: "daily"
+    fun setViewMode(c: Context, mode: String) = p(c).edit().putString("view_mode", mode).apply()
 
     fun chartType(c: Context): String = p(c).getString("chart_type", "bar") ?: "bar"
     fun setChartType(c: Context, t: String) = p(c).edit().putString("chart_type", t).apply()
@@ -253,7 +257,7 @@ class TrackerService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        Store.installTime(this)
+        Store.installDayStart(this)
         val open = Store.openStart(this)
         if (open > 0) Store.end(this, maxOf(open, Store.lastAlive(this)))
 
@@ -538,9 +542,9 @@ class ChartView(context: Context) : View(context) {
 
         if (selectedIndex in points.indices) {
             val pt = points[selectedIndex]
-            val cx = coords[selectedIndex].first.coerceIn(dp(64f), width - dp(64f))
-            val text = "${pt.label}: ${pt.detail}"
-            val boxW = maxOf(infoTextPaint.measureText(text) + dp(20f), dp(80f))
+            val cx = coords[selectedIndex].first.coerceIn(dp(74f), width - dp(74f))
+            val text = "${pt.label}  •  ${pt.detail}"
+            val boxW = maxOf(infoTextPaint.measureText(text) + dp(22f), dp(92f))
             val boxRect = RectF(cx - boxW / 2f, dp(4f), cx + boxW / 2f, dp(27f))
             canvas.drawRoundRect(boxRect, dp(10f), dp(10f), infoBgPaint)
             canvas.drawText(text, cx, dp(20f), infoTextPaint)
@@ -559,7 +563,7 @@ data class RingStat(
 )
 
 class RingGaugeView(context: Context) : View(context) {
-    private var stat: RingStat = RingStat("اليوم (24 ساعة)", "0 / 24 س", 0f, Color.parseColor("#DC2626"))
+    private var stat: RingStat = RingStat("اليوم (24 ساعة)", "0 / 24 س", 0f, Color.parseColor("#16A34A"))
     private val d = resources.displayMetrics.density
     private fun dp(v: Float) = v * d
 
@@ -771,7 +775,7 @@ class MainActivity : Activity() {
     private lateinit var devicesBox: LinearLayout
     private lateinit var fromBtn: Button
     private lateinit var toBtn: Button
-    private lateinit var periodTv: TextView
+    private lateinit var modeBtn: Button
     private lateinit var carousel: StatsCarouselView
     private lateinit var listTv: TextView
     private lateinit var chartView: ChartView
@@ -827,6 +831,80 @@ class MainActivity : Activity() {
         btn.setPadding(dp(12), dp(10), dp(12), dp(10))
     }
 
+    private fun viewModeLabel(mode: String): String = when (mode) {
+        "weekly" -> "أسبوعي"
+        "monthly" -> "شهري"
+        "yearly" -> "سنوي"
+        else -> "يومي"
+    }
+
+    private fun openModePicker() {
+        val dialog = android.app.Dialog(this, android.R.style.Theme_DeviceDefault_Light_Dialog_NoActionBar)
+        val sheet = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(18), dp(20), dp(20))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(24).toFloat()
+                setColor(Color.WHITE)
+            }
+        }
+        sheet.addView(tv(18f, true, "#0F172A").apply {
+            text = "اختر نمط العرض"
+            setPadding(0, 0, 0, dp(10))
+        })
+
+        val options = listOf(
+            "daily" to "يومي (ساعة بساعة)",
+            "weekly" to "أسبوعي (آخر 7 أيام)",
+            "monthly" to "شهري (آخر 30 يوماً)",
+            "yearly" to "سنوي (آخر 12 شهراً)"
+        )
+        val today = Store.todayStart()
+        val current = Store.viewMode(this)
+
+        for ((key, label) in options) {
+            val isSelected = key == current
+            sheet.addView(Button(this).apply {
+                text = if (isSelected) "✓  $label" else label
+                textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                setPadding(dp(16), dp(13), dp(16), dp(13))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(14).toFloat()
+                    setColor(Color.parseColor(if (isSelected) "#ECFDF5" else "#F8FAFC"))
+                    setStroke(dp(1), Color.parseColor(if (isSelected) "#0F766E" else "#E2E8F0"))
+                }
+                setTextColor(Color.parseColor(if (isSelected) "#0F766E" else "#0F172A"))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+                setOnClickListener {
+                    Store.setViewMode(this@MainActivity, key)
+                    val start = Calendar.getInstance().apply {
+                        timeInMillis = today
+                        when (key) {
+                            "weekly" -> add(Calendar.DAY_OF_YEAR, -6)
+                            "monthly" -> add(Calendar.DAY_OF_YEAR, -29)
+                            "yearly" -> add(Calendar.MONTH, -11)
+                        }
+                    }.timeInMillis
+                    Store.setRange(this@MainActivity, start, today)
+                    refresh()
+                    dialog.dismiss()
+                }
+            })
+        }
+
+        dialog.setContentView(sheet)
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.window?.setGravity(Gravity.BOTTOM)
+        dialog.window?.setLayout(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        dialog.show()
+    }
+
     private fun pickDate(isStart: Boolean) {
         val initialMs = if (isStart) Store.rangeStartDay(this) else Store.rangeEndDay(this)
         val cal = Calendar.getInstance().apply { timeInMillis = initialMs }
@@ -852,9 +930,21 @@ class MainActivity : Activity() {
         ).show()
     }
 
+    private fun usageColor(hoursRatioOfDay: Float): Int = when {
+        hoursRatioOfDay >= 0.16f -> Color.parseColor("#DC2626") // أعلى من ~3.8 س/يوم (أحمر)
+        hoursRatioOfDay >= 0.08f -> Color.parseColor("#2563EB") // قريب من الحد (~2 س/يوم - أزرق)
+        else -> Color.parseColor("#16A34A")                      // آمن (أخضر)
+    }
+
+    private fun volumeColor(avgVol: Int): Int = when {
+        avgVol >= 75 -> Color.parseColor("#DC2626") // خطر (أحمر)
+        avgVol >= 60 -> Color.parseColor("#2563EB") // اقتراب من الخطر (أزرق)
+        else -> Color.parseColor("#16A34A")         // آمن (أخضر)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        Store.installTime(this)
+        Store.installDayStart(this)
         window.decorView.layoutDirection = View.LAYOUT_DIRECTION_RTL
 
         val root = LinearLayout(this).apply {
@@ -874,7 +964,7 @@ class MainActivity : Activity() {
         headerCard.addView(devicesBox)
         root.addView(headerCard)
 
-        // بطاقة اختيار النطاق (من ← إلى) + المخطط
+        // بطاقة اختيار النطاق (من ← إلى) + خانة العرض العصرية + المخطط
         val chartCard = card("#FFFFFF")
         val rangeBox = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -931,7 +1021,25 @@ class MainActivity : Activity() {
         toggleRow.addView(lineBtn)
         chartCard.addView(toggleRow)
 
-        periodTv = tv(13.5f, true, "#0F766E").also { chartCard.addView(it) }
+        modeBtn = Button(this).apply {
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(14).toFloat()
+                setColor(Color.parseColor("#ECFDF5"))
+                setStroke(dp(1), Color.parseColor("#0F766E"))
+            }
+            setTextColor(Color.parseColor("#0F766E"))
+            textSize = 14.5f
+            setTypeface(typeface, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4); bottomMargin = dp(6) }
+            setOnClickListener { openModePicker() }
+        }
+        chartCard.addView(modeBtn)
+
         chartView = ChartView(this)
         chartCard.addView(HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
@@ -952,7 +1060,7 @@ class MainActivity : Activity() {
         // ملاحظة وزر التفعيل
         val footer = card("#F1F5F9", "#CBD5E1")
         footer.addView(tv(11.5f, colorHex = "#64748B").apply {
-            text = "يُحسب وقت اتصال السماعة بالهاتف، ومتوسط الصوت = نسبة مستوى الوسائط أثناء التشغيل الفعلي."
+            text = "يُحسب وقت اتصال السماعة بالهاتف. الألوان: أخضر (آمن)، أزرق (اقتراب من الحد)، أحمر (تجاوز الحد الموصى به)."
         })
         footer.addView(Button(this).apply {
             text = "تفعيل / تحديث التتبع"
@@ -1059,6 +1167,9 @@ class MainActivity : Activity() {
         stylePillButton(fromBtn, false)
         stylePillButton(toBtn, false)
 
+        val viewMode = Store.viewMode(this)
+        modeBtn.text = "العرض: ${viewModeLabel(viewMode)}  ▾"
+
         val chartType = Store.chartType(this)
         stylePillButton(barBtn, chartType == "bar")
         stylePillButton(lineBtn, chartType == "line")
@@ -1072,8 +1183,7 @@ class MainActivity : Activity() {
         var volSum = 0L
         var volCnt = 0L
 
-        if (dayCount == 1) {
-            periodTv.text = "العرض: ساعة بساعة ليوم ${dateFmt.format(Date(startDay))}"
+        if (viewMode == "daily" && dayCount == 1) {
             val v = Store.volume(this, startDay)
             volSum = v[0]; volCnt = v[1]
             for (h in 0..23) {
@@ -1081,12 +1191,11 @@ class MainActivity : Activity() {
                 val to = from + 3_600_000L
                 val t = Store.total(list, from, to)
                 totalMs += t
-                val lbl = String.format(Locale.US, "%02d", h)
+                val lbl = "$h"
                 points.add(ChartPoint(lbl, t, fmt(t)))
                 if (t > 0L) lines.append("$lbl:00 — ${fmt(t)}\n")
             }
         } else if (dayCount <= 90) {
-            periodTv.text = "العرض: يوم بيوم ($dayCount أيام)"
             for (i in 0 until dayCount) {
                 val from = startDay + i * 86_400_000L
                 val to = from + 86_400_000L
@@ -1100,7 +1209,6 @@ class MainActivity : Activity() {
                 lines.append("${dateFmt.format(Date(from))} — ${fmt(t)}$volTxt\n")
             }
         } else {
-            periodTv.text = "العرض: شهر بشهر"
             val cur = Calendar.getInstance().apply {
                 timeInMillis = startDay
                 set(Calendar.DAY_OF_MONTH, 1)
@@ -1122,29 +1230,34 @@ class MainActivity : Activity() {
 
         chartView.setData(points, chartType)
 
-        val sinceInstallMs = Store.total(list, Store.installTime(this), now)
-        val dayHoursFrac = (totalMs.toFloat() / (dayCount * 86_400_000L)).coerceIn(0f, 1f)
-        val totalFrac = if (sinceInstallMs > 0L) (totalMs.toFloat() / sinceInstallMs).coerceIn(0f, 1f) else 0f
+        // السقف التراكمي منذ يوم التحميل (24 س لليوم الأول، 48 س للثاني، وهكذا)
+        val daysSinceInstall = (((Store.todayStart() - Store.installDayStart(this)) / 86_400_000L).toInt() + 1)
+            .coerceAtLeast(1)
+        val capHoursSinceInstall = daysSinceInstall * 24L
+        val sinceInstallMs = Store.total(list, Store.installDayStart(this), now)
+
+        val avgRatio = (totalMs.toFloat() / (dayCount * 86_400_000L)).coerceIn(0f, 1f)
+        val totalFrac = (sinceInstallMs.toFloat() / (capHoursSinceInstall * 3_600_000L)).coerceIn(0f, 1f)
         val avgVol = if (volCnt > 0) (volSum / volCnt).toInt() else 0
         val volFrac = (avgVol / 100f).coerceIn(0f, 1f)
 
         val dayStat = RingStat(
             title = "اليوم (24 ساعة)",
             summaryValue = "${fmtHoursShort(totalMs)} / ${dayCount * 24} س",
-            fraction = dayHoursFrac,
-            arcColor = Color.parseColor("#DC2626")
+            fraction = avgRatio,
+            arcColor = usageColor(avgRatio)
         )
         val totalStat = RingStat(
             title = "الإجمالي منذ التحميل",
-            summaryValue = "${fmtHoursShort(totalMs)} من ${fmtHoursShort(sinceInstallMs)}",
+            summaryValue = "${fmtHoursShort(sinceInstallMs)} من $capHoursSinceInstall س",
             fraction = totalFrac,
-            arcColor = Color.parseColor("#2563EB")
+            arcColor = usageColor(sinceInstallMs.toFloat() / (daysSinceInstall * 86_400_000L))
         )
         val volStat = RingStat(
             title = "متوسط الصوت",
             summaryValue = if (volCnt > 0) "$avgVol% / 100%" else "— / 100%",
             fraction = volFrac,
-            arcColor = Color.parseColor("#DC2626")
+            arcColor = volumeColor(avgVol)
         )
         carousel.setItems(listOf(dayStat, totalStat, volStat))
 
