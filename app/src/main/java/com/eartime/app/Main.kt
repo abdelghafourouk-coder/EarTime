@@ -24,6 +24,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -133,7 +134,7 @@ object Strings {
     fun ringVolTitle(lang: String) = if (isEn(lang)) "Average Volume" else "متوسط الصوت"
     fun pageRings(lang: String) = if (isEn(lang)) "Home" else "الرئيسية"
     fun pageAnalytics(lang: String) = if (isEn(lang)) "Audit" else "التحليل"
-    fun pageSettings(lang: String) = if (isEn(lang)) "Interface" else "الواجهة"
+    fun pageSettings(lang: String) = if (isEn(lang)) "Settings" else "الإعدادات"
     fun languageTitle(lang: String) = if (isEn(lang)) "Language" else "اللغة"
     fun themeTitle(lang: String) = if (isEn(lang)) "Theme" else "المظهر"
     fun themeAuto(lang: String) = if (isEn(lang)) "Auto" else "تلقائي"
@@ -619,7 +620,6 @@ class ChartView(context: Context) : View(context) {
         }
 
         val coords = ArrayList<Pair<Float, Float>>(points.size)
-        val step = maxOf(1, (points.size / 7).coerceAtLeast(1))
 
         for (i in points.indices) {
             val cx = chartLeftPx + i * slotWidthPx + slotWidthPx / 2f
@@ -635,9 +635,8 @@ class ChartView(context: Context) : View(context) {
                 canvas.drawRoundRect(rect, dp(5f), dp(5f), paint)
             }
 
-            if (points.size <= 7 || i % step == 0 || i == selectedIndex) {
-                canvas.drawText(points[i].label, cx, height - dp(12f), labelPaint)
-            }
+            // إظهار كل التسميات من 0 إلى 23 أسفل المخطط بشكل واضح
+            canvas.drawText(points[i].label, cx, height - dp(12f), labelPaint)
         }
 
         if (mode == "line" && coords.size >= 2) {
@@ -669,8 +668,9 @@ class ChartView(context: Context) : View(context) {
         if (selectedIndex in points.indices) {
             val pt = points[selectedIndex]
             val cx = coords[selectedIndex].first.coerceIn(dp(74f), width - dp(74f))
-            val text = "${pt.label}  •  ${pt.detail}"
-            val boxW = maxOf(infoTextPaint.measureText(text) + dp(22f), dp(92f))
+            // المربع الأسود يعرض زمن الاستعمال بالدقائق فقط بدون رقم الساعة
+            val text = pt.detail
+            val boxW = maxOf(infoTextPaint.measureText(text) + dp(24f), dp(68f))
             val boxRect = RectF(cx - boxW / 2f, dp(4f), cx + boxW / 2f, dp(27f))
             canvas.drawRoundRect(boxRect, dp(10f), dp(10f), infoBgPaint)
             canvas.drawText(text, cx, dp(20f), infoTextPaint)
@@ -769,6 +769,8 @@ class MainActivity : Activity() {
     private lateinit var page3Scroll: ScrollView
 
     // عناصر الصفحة 1
+    private lateinit var chartCard: LinearLayout
+    private lateinit var ringsCard: LinearLayout
     private lateinit var statusTv: TextView
     private lateinit var devicesBox: LinearLayout
     private lateinit var fromBtn: Button
@@ -782,13 +784,13 @@ class MainActivity : Activity() {
     private lateinit var ringGauge: RingGaugeView
     private val ringBtns = ArrayList<Button>(3)
 
-    // عناصر الصفحة 2 (التحليل الصارم)
+    // عناصر الصفحة 2 (التحليل)
     private lateinit var scoreTv: TextView
     private lateinit var verdictBadgeTv: TextView
     private lateinit var auditMetricsBox: LinearLayout
     private lateinit var harshReportTv: TextView
 
-    // عناصر الصفحة 3 (الواجهة: لغة + مظهر فقط)
+    // عناصر الصفحة 3 (الإعدادات: لغة + مظهر فقط)
     private lateinit var langArBtn: Button
     private lateinit var langEnBtn: Button
     private lateinit var themeAutoBtn: Button
@@ -811,11 +813,13 @@ class MainActivity : Activity() {
     private var swipeStartX = 0f
     private var swipeStartY = 0f
     private var swipeConsumed = false
+    private var blockPageSwipe = false
+    private val tempRect = Rect()
 
     private val gestureDetector by lazy {
         GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
-                if (e1 == null) return false
+                if (blockPageSwipe || e1 == null) return false
                 val dx = e2.x - e1.x
                 val dy = e2.y - e1.y
                 if (Math.abs(dx) > Math.abs(dy) * 1.4f && Math.abs(dx) > dp(60)) {
@@ -872,23 +876,38 @@ class MainActivity : Activity() {
         btn.setPadding(dp(10), dp(10), dp(10), dp(10))
     }
 
+    private fun isInsideView(view: View?, rawX: Float, rawY: Float): Boolean {
+        if (view == null || view.visibility != View.VISIBLE) return false
+        return if (view.getGlobalVisibleRect(tempRect)) {
+            tempRect.contains(rawX.toInt(), rawY.toInt())
+        } else false
+    }
+
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        gestureDetector.onTouchEvent(ev)
-        when (ev.action) {
-            MotionEvent.ACTION_DOWN -> {
-                swipeStartX = ev.x
-                swipeStartY = ev.y
-                swipeConsumed = false
-            }
-            MotionEvent.ACTION_UP -> {
-                if (!swipeConsumed) {
-                    val dx = ev.x - swipeStartX
-                    val dy = ev.y - swipeStartY
-                    if (Math.abs(dx) > dp(95) && Math.abs(dx) > Math.abs(dy) * 1.6f) {
-                        goToPage(if (dx < 0) (currentPage + 1) % 3 else (currentPage + 2) % 3)
-                    }
+        if (ev.action == MotionEvent.ACTION_DOWN) {
+            swipeStartX = ev.x
+            swipeStartY = ev.y
+            swipeConsumed = false
+            // منع تبديل الصفحات إذا بدأت اللمسة داخل مربع العرض (المخطط) أو مربع الدوائر (اليوم/الإجمالي/الصوت)
+            blockPageSwipe = currentPage == 0 && (
+                isInsideView(if (::chartCard.isInitialized) chartCard else null, ev.rawX, ev.rawY) ||
+                isInsideView(if (::ringsCard.isInitialized) ringsCard else null, ev.rawX, ev.rawY)
+            )
+        }
+
+        if (!blockPageSwipe) {
+            gestureDetector.onTouchEvent(ev)
+            if (ev.action == MotionEvent.ACTION_UP && !swipeConsumed) {
+                val dx = ev.x - swipeStartX
+                val dy = ev.y - swipeStartY
+                if (Math.abs(dx) > dp(95) && Math.abs(dx) > Math.abs(dy) * 1.6f) {
+                    goToPage(if (dx < 0) (currentPage + 1) % 3 else (currentPage + 2) % 3)
                 }
             }
+        }
+
+        if (ev.action == MotionEvent.ACTION_UP || ev.action == MotionEvent.ACTION_CANCEL) {
+            blockPageSwipe = false
         }
         return super.dispatchTouchEvent(ev)
     }
@@ -962,7 +981,6 @@ class MainActivity : Activity() {
             setPadding(dp(16), dp(22), dp(16), dp(16))
         }
 
-        // بطاقة البلوتوث والأجهزة
         val headerCard = card(p)
         headerCard.addView(tv(24f, true, p.text).apply { text = Strings.appTitle(lang) })
         statusTv = tv(14f, color = p.muted).also { headerCard.addView(it) }
@@ -973,8 +991,7 @@ class MainActivity : Activity() {
         headerCard.addView(devicesBox)
         root.addView(headerCard)
 
-        // بطاقة المخطط
-        val chartCard = card(p)
+        chartCard = card(p)
         val rangeBox = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1041,8 +1058,7 @@ class MainActivity : Activity() {
         })
         root.addView(chartCard)
 
-        // بطاقة الدوائر النظيفة
-        val ringsCard = card(p)
+        ringsCard = card(p)
         ringTitleTv = tv(17f, true, p.text).apply {
             gravity = Gravity.CENTER
             textAlignment = View.TEXT_ALIGNMENT_CENTER
@@ -1082,7 +1098,6 @@ class MainActivity : Activity() {
         ringsCard.addView(ringRow)
         root.addView(ringsCard)
 
-        // تذييل التتبع
         val footer = card(p, bg = p.soft, border = p.border)
         footer.addView(tv(11.5f, color = p.muted).apply { text = Strings.legendNote(lang) })
         footer.addView(Button(this).apply {
@@ -1106,7 +1121,7 @@ class MainActivity : Activity() {
         }
         val mainCard = card(p)
         mainCard.addView(tv(22f, true, p.text).apply {
-            text = if (lang == "en") "Strict Auditory Audit" else "التحليل الصارم للاستعمال"
+            text = Strings.pageAnalytics(lang)
             setPadding(0, 0, 0, dp(10))
         })
 
@@ -1406,6 +1421,11 @@ class MainActivity : Activity() {
         return if (lang == "en") "${m / 60}h ${m % 60}m" else "${m / 60} س ${m % 60} د"
     }
 
+    private fun fmtMinutesOnly(ms: Long, lang: String): String {
+        val mins = ms / 60_000L
+        return if (lang == "en") "${mins}m" else "$mins د"
+    }
+
     private fun fmtHoursShort(ms: Long, lang: String): String {
         val h = ms / 3_600_000.0
         val unit = if (lang == "en") "h" else "س"
@@ -1484,7 +1504,7 @@ class MainActivity : Activity() {
                 val t = Store.total(list, from, to)
                 totalMs += t
                 if (t > peakMs) { peakMs = t; peakLabel = "$h:00" }
-                points.add(ChartPoint("$h", t, fmt(t, lang)))
+                points.add(ChartPoint("$h", t, fmtMinutesOnly(t, lang)))
             }
         } else if (dayCount <= 90) {
             for (i in 0 until dayCount) {
@@ -1497,7 +1517,7 @@ class MainActivity : Activity() {
                 if (t >= 3_600_000L * 4) overDays++
                 val lbl = shortDayFmt.format(Date(from))
                 if (t > peakMs) { peakMs = t; peakLabel = lbl }
-                points.add(ChartPoint(lbl, t, fmt(t, lang)))
+                points.add(ChartPoint(lbl, t, fmtMinutesOnly(t, lang)))
             }
         } else {
             for (i in 0 until dayCount) {
@@ -1519,7 +1539,7 @@ class MainActivity : Activity() {
                 totalMs += t
                 val lbl = monthFmt.format(Date(mStart))
                 if (t > peakMs) { peakMs = t; peakLabel = lbl }
-                points.add(ChartPoint(lbl, t, fmt(t, lang)))
+                points.add(ChartPoint(lbl, t, fmtMinutesOnly(t, lang)))
                 cur.add(Calendar.MONTH, 1)
             }
         }
@@ -1625,7 +1645,7 @@ class MainActivity : Activity() {
             volDeltaText = volDeltaText,
             peakLabel = if (peakMs > 0L) "$peakLabel (${fmt(peakMs, lang)})" else "—",
             avgDailyText = fmt(avgDailyMs, lang),
-            overDaysText = "$overDays / $dayCount",
+            overDaysText = "$overDays/$dayCount",
             burnRateText = String.format(Locale.US, "%.2f %s/d", burnHoursPerDay, unit),
             harshReport = harshReport
         )
@@ -1685,7 +1705,10 @@ class MainActivity : Activity() {
                 text = k
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             })
-            r.addView(tv(13.5f, true, p.text).apply { text = v })
+            r.addView(tv(13.5f, true, p.text).apply {
+                text = v
+                textDirection = View.TEXT_DIRECTION_LTR
+            })
             auditMetricsBox.addView(r)
         }
 
