@@ -493,4 +493,662 @@ class ChartView(context: Context) : View(context) {
 
         for (i in points.indices) {
             val cx = chartLeftPx + i * slotWidthPx + slotWidthPx / 2f
-            val ratio = (points[i].valueMs / maxVal).
+            val ratio = (points[i].valueMs / maxVal).coerceIn(0f, 1f)
+            val cy = topPad + chartH * (1f - ratio)
+            coords.add(cx to cy)
+
+            if (mode == "bar") {
+                val bw = minOf(slotWidthPx * 0.56f, dp(26f))
+                val rectTop = if (points[i].valueMs == 0L) topPad + chartH - dp(2f) else cy
+                val rect = RectF(cx - bw / 2f, rectTop, cx + bw / 2f, topPad + chartH)
+                val paint = if (i == selectedIndex) barSelectedPaint else barPaint
+                canvas.drawRoundRect(rect, dp(5f), dp(5f), paint)
+            }
+
+            if (points.size <= 7 || i % step == 0 || i == selectedIndex) {
+                canvas.drawText(points[i].label, cx, height - dp(12f), labelPaint)
+            }
+        }
+
+        if (mode == "line" && coords.size >= 2) {
+            val linePath = Path()
+            val fillPath = Path()
+            linePath.moveTo(coords[0].first, coords[0].second)
+            fillPath.moveTo(coords[0].first, topPad + chartH)
+            fillPath.lineTo(coords[0].first, coords[0].second)
+
+            for (i in 1 until coords.size) {
+                val prev = coords[i - 1]
+                val curr = coords[i]
+                val midX = (prev.first + curr.first) / 2f
+                linePath.cubicTo(midX, prev.second, midX, curr.second, curr.first, curr.second)
+                fillPath.cubicTo(midX, prev.second, midX, curr.second, curr.first, curr.second)
+            }
+            fillPath.lineTo(coords.last().first, topPad + chartH)
+            fillPath.close()
+
+            canvas.drawPath(fillPath, fillPaint)
+            canvas.drawPath(linePath, linePaint)
+
+            for (i in coords.indices) {
+                val r = if (i == selectedIndex) dp(5.5f) else dp(3f)
+                canvas.drawCircle(coords[i].first, coords[i].second, r, dotPaint)
+            }
+        }
+
+        if (selectedIndex in points.indices) {
+            val pt = points[selectedIndex]
+            val cx = coords[selectedIndex].first.coerceIn(dp(64f), width - dp(64f))
+            val text = "${pt.label}: ${pt.detail}"
+            val boxW = maxOf(infoTextPaint.measureText(text) + dp(20f), dp(80f))
+            val boxRect = RectF(cx - boxW / 2f, dp(4f), cx + boxW / 2f, dp(27f))
+            canvas.drawRoundRect(boxRect, dp(10f), dp(10f), infoBgPaint)
+            canvas.drawText(text, cx, dp(20f), infoTextPaint)
+        }
+    }
+}
+
+// ================================================================
+// دائرة نظيفة بدون كتابة داخلها
+// ================================================================
+data class RingStat(
+    val title: String,
+    val summaryValue: String,
+    val fraction: Float,
+    val arcColor: Int
+)
+
+class RingGaugeView(context: Context) : View(context) {
+    private var stat: RingStat = RingStat("اليوم (24 ساعة)", "0 / 24 س", 0f, Color.parseColor("#DC2626"))
+    private val d = resources.displayMetrics.density
+    private fun dp(v: Float) = v * d
+
+    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#E2E8F0")
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.BUTT
+    }
+    private val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+
+    fun setStat(s: RingStat) {
+        stat = s
+        arcPaint.color = s.arcColor
+        invalidate()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val w = MeasureSpec.getSize(widthMeasureSpec)
+        setMeasuredDimension(w, dp(176f).toInt())
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val stroke = dp(16f)
+        trackPaint.strokeWidth = stroke
+        arcPaint.strokeWidth = stroke
+
+        val radius = dp(64f)
+        val cx = width / 2f
+        val cy = height / 2f
+        val oval = RectF(cx - radius, cy - radius, cx + radius, cy + radius)
+
+        canvas.drawArc(oval, 0f, 360f, false, trackPaint)
+        val sweep = 360f * stat.fraction.coerceIn(0f, 1f)
+        if (sweep > 0f) {
+            canvas.drawArc(oval, -90f, sweep, false, arcPaint)
+        }
+    }
+}
+
+// ================================================================
+// كاروسيل الدوائر الثلاث — السحب في كامل المربع الكبير
+// ================================================================
+class StatsCarouselView(context: Context) : LinearLayout(context) {
+    private val titleTv = TextView(context)
+    private val valueTv = TextView(context)
+    private val gauge = RingGaugeView(context)
+    private val dotsRow = LinearLayout(context)
+    private val dots = ArrayList<View>(3)
+    private var items: List<RingStat> = emptyList()
+    private var index = 0
+    private var startX = 0f
+    private var startY = 0f
+    private var swiping = false
+
+    private val d = resources.displayMetrics.density
+    private fun dp(v: Int) = (v * d).toInt()
+
+    private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onFling(
+            e1: MotionEvent?,
+            e2: MotionEvent,
+            velocityX: Float,
+            velocityY: Float
+        ): Boolean {
+            if (e1 == null) return false
+            val dx = e2.x - e1.x
+            if (Math.abs(dx) > Math.abs(e2.y - e1.y) && Math.abs(dx) > dp(24)) {
+                if (dx < 0) setIndex((index + 1) % 3) else setIndex((index + 2) % 3)
+                return true
+            }
+            return false
+        }
+    })
+
+    init {
+        orientation = VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+        setPadding(dp(8), dp(12), dp(8), dp(10))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(14).toFloat()
+            setColor(Color.parseColor("#F8FAFC"))
+            setStroke(dp(1), Color.parseColor("#E2E8F0"))
+        }
+
+        titleTv.textSize = 15.5f
+        titleTv.setTypeface(titleTv.typeface, Typeface.BOLD)
+        titleTv.setTextColor(Color.parseColor("#0F172A"))
+        titleTv.gravity = Gravity.CENTER
+        addView(titleTv)
+
+        valueTv.textSize = 14f
+        valueTv.setTypeface(valueTv.typeface, Typeface.BOLD)
+        valueTv.gravity = Gravity.CENTER
+        valueTv.setPadding(0, dp(2), 0, dp(6))
+        addView(valueTv)
+
+        addView(gauge)
+
+        dotsRow.orientation = HORIZONTAL
+        dotsRow.gravity = Gravity.CENTER
+        dotsRow.setPadding(0, dp(8), 0, dp(2))
+        for (i in 0..2) {
+            val dot = View(context).apply {
+                layoutParams = LayoutParams(dp(10), dp(10)).apply {
+                    marginStart = dp(6)
+                    marginEnd = dp(6)
+                }
+            }
+            dots.add(dot)
+            dotsRow.addView(dot)
+        }
+        addView(dotsRow)
+        updateDots()
+    }
+
+    fun setItems(list: List<RingStat>) {
+        items = list
+        if (index !in items.indices) index = 0
+        if (items.isNotEmpty()) applyStat(items[index])
+        updateDots()
+    }
+
+    fun setIndex(i: Int) {
+        if (items.isEmpty()) return
+        index = i.coerceIn(0, items.lastIndex)
+        applyStat(items[index])
+        updateDots()
+    }
+
+    private fun applyStat(s: RingStat) {
+        titleTv.text = s.title
+        valueTv.text = s.summaryValue
+        valueTv.setTextColor(s.arcColor)
+        gauge.setStat(s)
+    }
+
+    private fun updateDots() {
+        for (i in dots.indices) {
+            val active = i == index
+            dots[i].background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor(if (active) "#0F766E" else "#CBD5E1"))
+            }
+        }
+    }
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        gestureDetector.onTouchEvent(ev)
+        when (ev.action) {
+            MotionEvent.ACTION_DOWN -> {
+                startX = ev.x
+                startY = ev.y
+                swiping = false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = Math.abs(ev.x - startX)
+                val dy = Math.abs(ev.y - startY)
+                if (dx > dp(14) && dx > dy * 1.2f) {
+                    swiping = true
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    return true
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                parent?.requestDisallowInterceptTouchEvent(false)
+            }
+        }
+        return super.onInterceptTouchEvent(ev)
+    }
+
+    override fun onTouchEvent(ev: MotionEvent): Boolean {
+        gestureDetector.onTouchEvent(ev)
+        when (ev.action) {
+            MotionEvent.ACTION_DOWN -> {
+                startX = ev.x
+                startY = ev.y
+                parent?.requestDisallowInterceptTouchEvent(true)
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                val dx = ev.x - startX
+                if (Math.abs(dx) > dp(28)) {
+                    if (dx < 0) setIndex((index + 1) % 3) else setIndex((index + 2) % 3)
+                }
+                swiping = false
+                parent?.requestDisallowInterceptTouchEvent(false)
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                swiping = false
+                parent?.requestDisallowInterceptTouchEvent(false)
+                return true
+            }
+        }
+        return swiping || super.onTouchEvent(ev)
+    }
+}
+
+// ================================================================
+// الشاشة الرئيسية
+// ================================================================
+class MainActivity : Activity() {
+    private val handler = Handler(Looper.getMainLooper())
+    private lateinit var statusTv: TextView
+    private lateinit var devicesBox: LinearLayout
+    private lateinit var fromBtn: Button
+    private lateinit var toBtn: Button
+    private lateinit var periodTv: TextView
+    private lateinit var carousel: StatsCarouselView
+    private lateinit var listTv: TextView
+    private lateinit var chartView: ChartView
+    private lateinit var barBtn: Button
+    private lateinit var lineBtn: Button
+
+    private var lastDevices = "__init__"
+    private val dateFmt = SimpleDateFormat("yyyy/MM/dd", Locale.US)
+    private val shortDayFmt = SimpleDateFormat("d/M", Locale.US)
+    private val monthFmt = SimpleDateFormat("MMM", Locale("ar"))
+
+    private val tick = object : Runnable {
+        override fun run() {
+            refresh()
+            handler.postDelayed(this, 2000)
+        }
+    }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun card(bgHex: String = "#FFFFFF", borderHex: String = "#E2E8F0"): LinearLayout =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(Color.parseColor(bgHex))
+                setStroke(dp(1), Color.parseColor(borderHex))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+
+    private fun tv(size: Float, bold: Boolean = false, colorHex: String = "#0F172A"): TextView =
+        TextView(this).apply {
+            textSize = size
+            setTextColor(Color.parseColor(colorHex))
+            if (bold) setTypeface(typeface, Typeface.BOLD)
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            setPadding(0, dp(3), 0, dp(3))
+        }
+
+    private fun stylePillButton(btn: Button, active: Boolean) {
+        btn.background = GradientDrawable().apply {
+            cornerRadius = dp(12).toFloat()
+            setColor(Color.parseColor(if (active) "#0F766E" else "#F1F5F9"))
+            setStroke(dp(1), Color.parseColor(if (active) "#0F766E" else "#CBD5E1"))
+        }
+        btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#0F172A"))
+        btn.textSize = 13.5f
+        btn.setPadding(dp(12), dp(10), dp(12), dp(10))
+    }
+
+    private fun pickDate(isStart: Boolean) {
+        val initialMs = if (isStart) Store.rangeStartDay(this) else Store.rangeEndDay(this)
+        val cal = Calendar.getInstance().apply { timeInMillis = initialMs }
+        DatePickerDialog(
+            this,
+            { _, year, month, dayOfMonth ->
+                val picked = Calendar.getInstance().apply {
+                    set(year, month, dayOfMonth, 0, 0, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
+                val startMs = Store.rangeStartDay(this)
+                val endMs = Store.rangeEndDay(this)
+                if (isStart) {
+                    Store.setRange(this, picked, maxOf(picked, endMs))
+                } else {
+                    Store.setRange(this, minOf(startMs, picked), picked)
+                }
+                refresh()
+            },
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH),
+            cal.get(Calendar.DAY_OF_MONTH)
+        ).show()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Store.installTime(this)
+        window.decorView.layoutDirection = View.LAYOUT_DIRECTION_RTL
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#F8FAFC"))
+            setPadding(dp(16), dp(28), dp(16), dp(28))
+        }
+
+        // العنوان + الحالة
+        val headerCard = card("#FFFFFF")
+        headerCard.addView(tv(24f, true).apply { text = "EarTime" })
+        statusTv = tv(14.5f, colorHex = "#334155").also { headerCard.addView(it) }
+        devicesBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(6), 0, 0)
+        }
+        headerCard.addView(devicesBox)
+        root.addView(headerCard)
+
+        // بطاقة اختيار النطاق (من ← إلى) + المخطط
+        val chartCard = card("#FFFFFF")
+        val rangeBox = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.parseColor("#F1F5F9"))
+                setStroke(dp(1), Color.parseColor("#CBD5E1"))
+            }
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
+        fromBtn = Button(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { pickDate(true) }
+        }
+        val sepTv = tv(15f, true, "#475569").apply {
+            text = " ← "
+            setPadding(dp(6), 0, dp(6), 0)
+        }
+        toBtn = Button(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { pickDate(false) }
+        }
+        rangeBox.addView(fromBtn)
+        rangeBox.addView(sepTv)
+        rangeBox.addView(toBtn)
+        chartCard.addView(rangeBox)
+
+        val toggleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, dp(6))
+        }
+        barBtn = Button(this).apply {
+            text = "أعمدة"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
+            setOnClickListener {
+                Store.setChartType(this@MainActivity, "bar")
+                refresh()
+            }
+        }
+        lineBtn = Button(this).apply {
+            text = "منحنى"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(6)
+            }
+            setOnClickListener {
+                Store.setChartType(this@MainActivity, "line")
+                refresh()
+            }
+        }
+        toggleRow.addView(barBtn)
+        toggleRow.addView(lineBtn)
+        chartCard.addView(toggleRow)
+
+        periodTv = tv(13.5f, true, "#0F766E").also { chartCard.addView(it) }
+        chartView = ChartView(this)
+        chartCard.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(chartView)
+        })
+        root.addView(chartCard)
+
+        // بطاقة الدوائر الثلاث (السحب في كامل المربع الكبير)
+        val statsCard = card("#FFFFFF")
+        carousel = StatsCarouselView(this).also { statsCard.addView(it) }
+        listTv = tv(13.5f, colorHex = "#334155").also {
+            it.setLineSpacing(dp(5).toFloat(), 1f)
+            it.setPadding(0, dp(10), 0, 0)
+            statsCard.addView(it)
+        }
+        root.addView(statsCard)
+
+        // ملاحظة وزر التفعيل
+        val footer = card("#F1F5F9", "#CBD5E1")
+        footer.addView(tv(11.5f, colorHex = "#64748B").apply {
+            text = "يُحسب وقت اتصال السماعة بالهاتف، ومتوسط الصوت = نسبة مستوى الوسائط أثناء التشغيل الفعلي."
+        })
+        footer.addView(Button(this).apply {
+            text = "تفعيل / تحديث التتبع"
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.parseColor("#0F766E"))
+            }
+            setTextColor(Color.WHITE)
+            setOnClickListener { ensurePermissionsAndStart("RECHECK") }
+        })
+        root.addView(footer)
+
+        setContentView(ScrollView(this).apply { addView(root) })
+        ensurePermissionsAndStart()
+    }
+
+    private fun ensurePermissionsAndStart(action: String? = null) {
+        val needed = ArrayList<String>()
+        if (Build.VERSION.SDK_INT >= 31) needed.add(Manifest.permission.BLUETOOTH_CONNECT)
+        if (Build.VERSION.SDK_INT >= 33) needed.add(Manifest.permission.POST_NOTIFICATIONS)
+        val missing = needed.filter {
+            checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) startTracking(action) else requestPermissions(missing.toTypedArray(), 1)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int, permissions: Array<out String>, grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        startTracking()
+    }
+
+    private fun startTracking(action: String? = null) {
+        if (Build.VERSION.SDK_INT >= 31 &&
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        ) return
+        try {
+            val i = Intent(this, TrackerService::class.java)
+            if (action != null) i.action = action
+            startForegroundService(i)
+        } catch (_: Exception) {}
+    }
+
+    override fun onResume() {
+        super.onResume()
+        handler.post(tick)
+    }
+
+    override fun onPause() {
+        handler.removeCallbacks(tick)
+        super.onPause()
+    }
+
+    private fun fmt(ms: Long): String {
+        if (ms < 60_000) return "${ms / 1000} ث"
+        val m = ms / 60_000
+        return "${m / 60} س ${m % 60} د"
+    }
+
+    private fun fmtHoursShort(ms: Long): String {
+        val h = ms / 3_600_000.0
+        return if (h < 10.0) String.format(Locale.US, "%.1f س", h) else "${h.toInt()} س"
+    }
+
+    private fun rebuildDevices(devs: String) {
+        devicesBox.removeAllViews()
+        if (devs.isBlank()) {
+            devicesBox.addView(tv(13f, colorHex = "#64748B").apply { text = "لا توجد أجهزة متصلة حالياً" })
+            return
+        }
+        for (line in devs.split("\n")) {
+            val p = line.split("|")
+            if (p.size < 3) continue
+            val address = p[0]
+            val cat = p[2]
+            devicesBox.addView(Button(this).apply {
+                text = "${p[1]} — ${catLabel(cat)} (تبديل التصنيف)"
+                setOnClickListener {
+                    Store.setForce(this@MainActivity, address, if (cat == "headphones") 0 else 1)
+                    startTracking("RECHECK")
+                }
+            })
+        }
+    }
+
+    private fun refresh() {
+        val open = Store.openStart(this)
+        val now = System.currentTimeMillis()
+        var st = Store.statusText(this).ifBlank { "جارٍ التحقق من البلوتوث…" }
+        if (open > 0) st += "\nمدة الجلسة الحالية: ${fmt(now - open)}"
+        statusTv.text = st
+
+        val devs = Store.devices(this)
+        if (devs != lastDevices) {
+            lastDevices = devs
+            rebuildDevices(devs)
+        }
+
+        val startDay = Store.rangeStartDay(this)
+        val endDay = Store.rangeEndDay(this)
+        fromBtn.text = "من: ${dateFmt.format(Date(startDay))}"
+        toBtn.text = "إلى: ${dateFmt.format(Date(endDay))}"
+        stylePillButton(fromBtn, false)
+        stylePillButton(toBtn, false)
+
+        val chartType = Store.chartType(this)
+        stylePillButton(barBtn, chartType == "bar")
+        stylePillButton(lineBtn, chartType == "line")
+
+        val list = Store.sessions(this)
+        val dayCount = (((endDay - startDay) / 86_400_000L).toInt() + 1).coerceAtLeast(1)
+
+        val points = ArrayList<ChartPoint>()
+        val lines = StringBuilder()
+        var totalMs = 0L
+        var volSum = 0L
+        var volCnt = 0L
+
+        if (dayCount == 1) {
+            periodTv.text = "العرض: ساعة بساعة ليوم ${dateFmt.format(Date(startDay))}"
+            val v = Store.volume(this, startDay)
+            volSum = v[0]; volCnt = v[1]
+            for (h in 0..23) {
+                val from = startDay + h * 3_600_000L
+                val to = from + 3_600_000L
+                val t = Store.total(list, from, to)
+                totalMs += t
+                val lbl = String.format(Locale.US, "%02d", h)
+                points.add(ChartPoint(lbl, t, fmt(t)))
+                if (t > 0L) lines.append("$lbl:00 — ${fmt(t)}\n")
+            }
+        } else if (dayCount <= 90) {
+            periodTv.text = "العرض: يوم بيوم ($dayCount أيام)"
+            for (i in 0 until dayCount) {
+                val from = startDay + i * 86_400_000L
+                val to = from + 86_400_000L
+                val t = Store.total(list, from, to)
+                val v = Store.volume(this, from)
+                totalMs += t
+                volSum += v[0]; volCnt += v[1]
+                val lbl = shortDayFmt.format(Date(from))
+                points.add(ChartPoint(lbl, t, fmt(t)))
+                val volTxt = if (v[1] > 0) " • صوت ${v[0] / v[1]}%" else ""
+                lines.append("${dateFmt.format(Date(from))} — ${fmt(t)}$volTxt\n")
+            }
+        } else {
+            periodTv.text = "العرض: شهر بشهر"
+            val cur = Calendar.getInstance().apply {
+                timeInMillis = startDay
+                set(Calendar.DAY_OF_MONTH, 1)
+            }
+            val endCal = Calendar.getInstance().apply { timeInMillis = endDay }
+            while (!cur.after(endCal)) {
+                val mStart = cur.timeInMillis
+                val next = (cur.clone() as Calendar).apply { add(Calendar.MONTH, 1) }
+                val from = maxOf(mStart, startDay)
+                val to = minOf(next.timeInMillis, endDay + 86_400_000L)
+                val t = Store.total(list, from, to)
+                totalMs += t
+                val lbl = monthFmt.format(Date(mStart))
+                points.add(ChartPoint(lbl, t, fmt(t)))
+                lines.append("$lbl ${cur.get(Calendar.YEAR)} — ${fmt(t)}\n")
+                cur.add(Calendar.MONTH, 1)
+            }
+        }
+
+        chartView.setData(points, chartType)
+
+        val sinceInstallMs = Store.total(list, Store.installTime(this), now)
+        val dayHoursFrac = (totalMs.toFloat() / (dayCount * 86_400_000L)).coerceIn(0f, 1f)
+        val totalFrac = if (sinceInstallMs > 0L) (totalMs.toFloat() / sinceInstallMs).coerceIn(0f, 1f) else 0f
+        val avgVol = if (volCnt > 0) (volSum / volCnt).toInt() else 0
+        val volFrac = (avgVol / 100f).coerceIn(0f, 1f)
+
+        val dayStat = RingStat(
+            title = "اليوم (24 ساعة)",
+            summaryValue = "${fmtHoursShort(totalMs)} / ${dayCount * 24} س",
+            fraction = dayHoursFrac,
+            arcColor = Color.parseColor("#DC2626")
+        )
+        val totalStat = RingStat(
+            title = "الإجمالي منذ التحميل",
+            summaryValue = "${fmtHoursShort(totalMs)} من ${fmtHoursShort(sinceInstallMs)}",
+            fraction = totalFrac,
+            arcColor = Color.parseColor("#2563EB")
+        )
+        val volStat = RingStat(
+            title = "متوسط الصوت",
+            summaryValue = if (volCnt > 0) "$avgVol% / 100%" else "— / 100%",
+            fraction = volFrac,
+            arcColor = Color.parseColor("#DC2626")
+        )
+        carousel.setItems(listOf(dayStat, totalStat, volStat))
+
+        val body = lines.toString().trim().ifEmpty { "لا توجد جلسات مسجلة في هذا النطاق." }
+        if (listTv.text.toString() != body) listTv.text = body
+    }
+}
