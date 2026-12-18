@@ -29,12 +29,14 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -47,6 +49,7 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -118,12 +121,18 @@ object Strings {
     fun appTitle(lang: String) = "EarTime"
     fun btOff(lang: String) = if (isEn(lang)) "Bluetooth is off" else "البلوتوث مغلق"
     fun btIdle(lang: String) = if (isEn(lang)) "Bluetooth on, no connection" else "البلوتوث مفتوح بدون اتصال"
+    fun btPermissionDenied(lang: String) = if (isEn(lang)) {
+        "Bluetooth permission denied. Grant BLUETOOTH_CONNECT in app settings to track sessions."
+    } else {
+        "تم رفض إذن البلوتوث. فعّل إذن الأجهزة القريبة من إعدادات التطبيق لتسجيل الجلسات."
+    }
     fun noDevices(lang: String) = if (isEn(lang)) "No connected devices" else "لا توجد أجهزة متصلة حالياً"
     fun activeSession(lang: String) = if (isEn(lang)) "Current session" else "مدة الجلسة الحالية"
     fun fromLabel(lang: String) = if (isEn(lang)) "From" else "من"
     fun toLabel(lang: String) = if (isEn(lang)) "To" else "إلى"
     fun bars(lang: String) = if (isEn(lang)) "Bars" else "أعمدة"
     fun line(lang: String) = if (isEn(lang)) "Line" else "منحنى"
+    fun chartCaption(lang: String) = if (isEn(lang)) "Connected Time" else "وقت الاتصال"
     fun viewPrefix(lang: String) = if (isEn(lang)) "View" else "العرض"
     fun pickViewTitle(lang: String) = if (isEn(lang)) "Choose view mode" else "اختر نمط العرض"
     fun modeName(lang: String, mode: String) = when (mode) {
@@ -132,17 +141,47 @@ object Strings {
         "yearly" -> if (isEn(lang)) "Yearly (12m)" else "سنوي"
         else -> if (isEn(lang)) "Daily (24h)" else "يومي"
     }
-    fun ringTodayTitle(lang: String) = if (isEn(lang)) "Today (24h)" else "اليوم (24 ساعة)"
+    fun ringRangeTitle(lang: String, viewMode: String, dayCount: Int, anchoredToToday: Boolean): String {
+        val hours = dayCount * 24
+        return if (isEn(lang)) {
+            if (!anchoredToToday) {
+                "Range (${hours}h)"
+            } else when {
+                viewMode == "daily" && dayCount == 1 -> "Today (24h)"
+                viewMode == "weekly" || dayCount == 7 -> "Week (${hours}h)"
+                viewMode == "monthly" || dayCount == 30 -> "Month (${hours}h)"
+                viewMode == "yearly" || dayCount == 365 -> "Year (${hours}h)"
+                else -> "Range (${hours}h)"
+            }
+        } else {
+            if (!anchoredToToday) {
+                "الفترة ($hours ساعة)"
+            } else when {
+                viewMode == "daily" && dayCount == 1 -> "اليوم (24 ساعة)"
+                viewMode == "weekly" || dayCount == 7 -> "أسبوع ($hours ساعة)"
+                viewMode == "monthly" || dayCount == 30 -> "شهر ($hours ساعة)"
+                viewMode == "yearly" || dayCount == 365 -> "سنة ($hours ساعة)"
+                else -> "الفترة ($hours ساعة)"
+            }
+        }
+    }
     fun ringTotalTitle(lang: String) = if (isEn(lang)) "Total Since Install" else "الإجمالي منذ التحميل"
     fun ringVolTitle(lang: String) = if (isEn(lang)) "Average Volume" else "متوسط الصوت"
     fun pageRings(lang: String) = if (isEn(lang)) "Home" else "الرئيسية"
     fun pageAnalytics(lang: String) = if (isEn(lang)) "Audit" else "التحليل"
     fun pageSettings(lang: String) = if (isEn(lang)) "Settings" else "الإعدادات"
+    fun comparisonsTitle(lang: String) = if (isEn(lang)) "Period Comparisons" else "مقارنات الفترات"
+    fun extremesTitle(lang: String) = if (isEn(lang)) "Best & Worst Days" else "أفضل وأسوأ يوم"
     fun languageTitle(lang: String) = if (isEn(lang)) "Language" else "اللغة"
     fun themeTitle(lang: String) = if (isEn(lang)) "Theme" else "المظهر"
     fun themeAuto(lang: String) = if (isEn(lang)) "Auto" else "تلقائي"
     fun themeLight(lang: String) = if (isEn(lang)) "Light" else "فاتح"
     fun themeDark(lang: String) = if (isEn(lang)) "Dark" else "داكن"
+    fun backupTitle(lang: String) = if (isEn(lang)) "Backup & Background" else "النسخ الاحتياطي والعمل بالخلفية"
+    fun exportBackupBtn(lang: String) = if (isEn(lang)) "Export Backup Text" else "تصدير نسخة احتياطية (نص)"
+    fun batteryOptBtn(lang: String) = if (isEn(lang)) "Allow Background Activity" else "السماح بالعمل في الخلفية"
+    fun shareBackupChooser(lang: String) = if (isEn(lang)) "Save backup to" else "حفظ النسخة الاحتياطية في"
+    fun noBackupData(lang: String) = if (isEn(lang)) "No saved sessions yet" else "لا توجد سجلات محفوظة بعد"
     fun enableTracking(lang: String) = if (isEn(lang)) "Enable / Refresh Tracking" else "تفعيل / تحديث التتبع"
     fun legendSafe(lang: String) = if (isEn(lang)) "Safe usage" else "إستعمال امن"
     fun legendWarn(lang: String) = if (isEn(lang)) "Warning: approaching limit (take a break)" else "إحذر إقتربت من الحد (خذ راحة)"
@@ -186,6 +225,16 @@ object Store {
         val dayStart = todayStart()
         p(c).edit().putLong("install_day_ms", dayStart).apply()
         return dayStart
+    }
+
+    fun activeTrackingStartDay(c: Context): Long =
+        p(c).getLong("active_tracking_start_day", 0L)
+
+    fun ensureActiveTrackingStartDay(c: Context, dayStart: Long = todayStart()) {
+        val cur = activeTrackingStartDay(c)
+        if (cur == 0L || dayStart < cur) {
+            p(c).edit().putLong("active_tracking_start_day", dayStart).apply()
+        }
     }
 
     fun sessions(c: Context): List<LongArray> {
@@ -234,6 +283,95 @@ object Store {
         return longArrayOf(cur.getOrNull(0)?.toLongOrNull() ?: 0L, cur.getOrNull(1)?.toLongOrNull() ?: 0L)
     }
 
+    fun addActiveListeningMs(c: Context, deltaMs: Long) {
+        if (deltaMs <= 0L) return
+        val now = System.currentTimeMillis()
+        ensureActiveTrackingStartDay(c, dayStartFor(now))
+        val key = "active_ms_" + dayKey(now)
+        val cur = p(c).getLong(key, 0L)
+        p(c).edit().putLong(key, cur + deltaMs).apply()
+    }
+
+    fun activeListeningMs(c: Context, dayStartMs: Long): Long =
+        p(c).getLong("active_ms_" + dayKey(dayStartMs), 0L)
+
+    fun hasActiveListeningRecord(c: Context, dayStartMs: Long): Boolean =
+        p(c).contains("active_ms_" + dayKey(dayStartMs))
+
+    fun rawActiveListeningRangeMs(c: Context, startDay: Long, endDay: Long): Long {
+        if (endDay < startDay) return 0L
+        val days = (((endDay - startDay) / 86_400_000L).toInt() + 1).coerceAtLeast(1)
+        var sum = 0L
+        for (i in 0 until days) {
+            sum += activeListeningMs(c, startDay + i * 86_400_000L)
+        }
+        return sum
+    }
+
+    /**
+     * يحدد القيمة المعتمدة ليوم واحد:
+     * - إن وُجد سجل استماع فعلي لهذا اليوم يُستعمل (مقيداً بوقت الاتصال).
+     * - إن كان اليوم قبل بدء تتبع الاستماع الفعلي يُعوّض بوقت الاتصال.
+     * - إن كان اليوم بعد بدء تتبع الاستماع الفعلي بلا سجل يُرجع 0 (وليس وقت الاتصال).
+     */
+    fun effectiveDayMs(
+        c: Context,
+        sessionsList: List<LongArray>,
+        dayStart: Long,
+        nowMs: Long
+    ): Long {
+        val connMs = total(sessionsList, dayStart, minOf(dayStart + 86_400_000L, nowMs))
+        val trackingStart = activeTrackingStartDay(c)
+        return when {
+            hasActiveListeningRecord(c, dayStart) -> activeListeningMs(c, dayStart).coerceAtMost(connMs)
+            trackingStart > 0L && dayStart < trackingStart -> connMs
+            trackingStart == 0L -> connMs
+            else -> 0L
+        }
+    }
+
+    fun effectiveRangeMs(
+        c: Context,
+        sessionsList: List<LongArray>,
+        startDay: Long,
+        endDay: Long,
+        nowMs: Long
+    ): Long {
+        if (endDay < startDay) return 0L
+        val days = (((endDay - startDay) / 86_400_000L).toInt() + 1).coerceAtLeast(1)
+        var sum = 0L
+        for (i in 0 until days) {
+            sum += effectiveDayMs(c, sessionsList, startDay + i * 86_400_000L, nowMs)
+        }
+        return sum
+    }
+
+    fun exportBackupText(c: Context): String {
+        val prefs = p(c)
+        val sb = StringBuilder()
+        sb.appendLine("# EarTime Backup")
+        sb.appendLine("install_day_ms=${installDayStart(c)}")
+        sb.appendLine("active_tracking_start_day=${activeTrackingStartDay(c)}")
+        sb.appendLine("lang=${lang(c)}")
+        sb.appendLine("theme_mode=${themeMode(c)}")
+        sb.appendLine("[sessions]")
+        val f = sessionsFile(c)
+        if (f.exists()) {
+            f.forEachLine { line ->
+                if (line.isNotBlank()) sb.appendLine(line.trim())
+            }
+        }
+        sb.appendLine("[volumes]")
+        for ((k, v) in prefs.all.toSortedMap()) {
+            if (k.startsWith("vol_")) sb.appendLine("$k=$v")
+        }
+        sb.appendLine("[active_listening]")
+        for ((k, v) in prefs.all.toSortedMap()) {
+            if (k.startsWith("active_ms_")) sb.appendLine("$k=$v")
+        }
+        return sb.toString()
+    }
+
     fun setStatus(c: Context, text: String, devices: String) =
         p(c).edit().putString("status_text", text).putString("devices", devices).apply()
 
@@ -243,10 +381,13 @@ object Store {
     fun force(c: Context, address: String): Int = p(c).getInt("force_$address", -1)
     fun setForce(c: Context, address: String, v: Int) = p(c).edit().putInt("force_$address", v).apply()
 
-    fun todayStart(): Long = Calendar.getInstance().apply {
+    fun dayStartFor(ms: Long): Long = Calendar.getInstance().apply {
+        timeInMillis = ms
         set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
         set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
     }.timeInMillis
+
+    fun todayStart(): Long = dayStartFor(System.currentTimeMillis())
 
     fun isRangeAnchoredToToday(c: Context): Boolean =
         p(c).getBoolean("range_anchored_to_today", true)
@@ -262,21 +403,30 @@ object Store {
 
     fun rangeStartDay(c: Context): Long {
         val today = todayStart()
-        if (isRangeAnchoredToToday(c)) return computedStartForMode(today, viewMode(c))
-        val saved = p(c).getLong("range_start", 0L)
-        return if (saved > 0L) saved else today
+        val raw = if (isRangeAnchoredToToday(c)) {
+            computedStartForMode(today, viewMode(c))
+        } else {
+            val saved = p(c).getLong("range_start", 0L)
+            if (saved > 0L) saved else today
+        }
+        return minOf(raw, today)
     }
 
     fun rangeEndDay(c: Context): Long {
         val today = todayStart()
-        if (isRangeAnchoredToToday(c)) return today
-        val saved = p(c).getLong("range_end", 0L)
-        return if (saved > 0L) saved else today
+        val raw = if (isRangeAnchoredToToday(c)) {
+            today
+        } else {
+            val saved = p(c).getLong("range_end", 0L)
+            if (saved > 0L) saved else today
+        }
+        return minOf(raw, today)
     }
 
     fun setRange(c: Context, startDay: Long, endDay: Long, anchoredToToday: Boolean = false) {
-        val a = minOf(startDay, endDay)
-        val b = maxOf(startDay, endDay)
+        val today = todayStart()
+        val a = minOf(minOf(startDay, endDay), today)
+        val b = minOf(maxOf(startDay, endDay), today)
         p(c).edit()
             .putLong("range_start", a)
             .putLong("range_end", b)
@@ -340,6 +490,7 @@ class TrackerService : Service() {
     private var btOn = true
     private val handler = Handler(Looper.getMainLooper())
     private var statusLine = "بانتظار البلوتوث"
+    private var lastSampleMs = 0L
 
     private val sampler = object : Runnable {
         override fun run() {
@@ -452,10 +603,14 @@ class TrackerService : Service() {
         connected.values.filter { categoryOf(this, it) == "headphones" }
 
     private fun sampleVolume() {
+        val now = System.currentTimeMillis()
+        val delta = if (lastSampleMs > 0L) (now - lastSampleMs).coerceAtMost(60_000L) else 30_000L
+        lastSampleMs = now
         if (!btOn || headphones().isEmpty()) return
         try {
             val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
             if (am.isMusicActive) {
+                Store.addActiveListeningMs(this, delta)
                 val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
                 if (max > 0) {
                     val pct = am.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / max
@@ -773,18 +928,27 @@ class MiniRingBadgeView(context: Context, private val ringColor: Int) : View(con
 }
 
 // ================================================================
-// بيانات التحليل الصارم
+// بيانات التحليل الصارم والمقارنات
 // ================================================================
+data class ComparisonRow(val label: String, val value: String, val color: Int)
+
 data class AnalyticsSummary(
     val safetyScore: Int,
     val verdictCode: String,
     val verdictColor: Int,
+    val connectedText: String,
+    val activeListeningText: String,
+    val activeRatioText: String,
     val doseRatioText: String,
     val volDeltaText: String,
-    val peakLabel: String,
     val avgDailyText: String,
-    val overDaysText: String,
     val burnRateText: String,
+    val peakLabel: String,
+    val overDaysText: String,
+    val comparisons: List<ComparisonRow>,
+    val showExtremes: Boolean,
+    val bestDayText: String,
+    val worstDayText: String,
     val harshReport: String
 )
 
@@ -822,18 +986,23 @@ class MainActivity : Activity() {
     private lateinit var scoreTv: TextView
     private lateinit var verdictBadgeTv: TextView
     private lateinit var auditMetricsBox: LinearLayout
+    private lateinit var comparisonsBox: LinearLayout
+    private lateinit var extremesHeaderTv: TextView
+    private lateinit var extremesBox: LinearLayout
     private lateinit var harshReportTv: TextView
 
-    // عناصر الصفحة 3 (الإعدادات: لغة + مظهر فقط)
+    // عناصر الصفحة 3 (الإعدادات: لغة + مظهر + نسخ احتياطي + بطارية)
     private lateinit var langArBtn: Button
     private lateinit var langEnBtn: Button
     private lateinit var themeAutoBtn: Button
     private lateinit var themeLightBtn: Button
     private lateinit var themeDarkBtn: Button
+    private lateinit var exportBackupBtn: Button
+    private lateinit var batteryOptBtn: Button
 
-    // شريط النقاط الثلاث السفلي
-    private val dotViews = ArrayList<View>(3)
-    private val dotLabels = ArrayList<TextView>(3)
+    // شريط النقاط الثلاث السفلي (مفهرس حسب الصفحة 0، 1، 2)
+    private val dotViews = arrayOfNulls<View>(3)
+    private val dotLabels = arrayOfNulls<TextView>(3)
 
     private var currentPage = 0
     private var isAnimatingPage = false
@@ -841,6 +1010,7 @@ class MainActivity : Activity() {
     private var ringItems: List<RingStat> = emptyList()
     private var lastDevices = "__init__"
     private var lastChartRangeKey = ""
+    private var permissionDenied = false
 
     private val dateFmt = SimpleDateFormat("yyyy/MM/dd", Locale.US)
     private val shortDayFmt = SimpleDateFormat("d/M", Locale.US)
@@ -940,7 +1110,6 @@ class MainActivity : Activity() {
         }
     }
 
-    // في العربية (RTL): الصفحة التالية تقع يساراً، فالسحب لليسار (dx < 0) يعطي +1
     private fun targetPageForDelta(dx: Float): Int {
         val step = if (dx < 0f) 1 else -1
         return (currentPage + step + 3) % 3
@@ -1005,8 +1174,6 @@ class MainActivity : Activity() {
                     val incoming = pages[dragTargetPage]
                     val clampedDx = dx.coerceIn(-widthPx, widthPx)
                     current.translationX = clampedDx
-                    // سحب لليسار (clampedDx < 0) -> القادمة تلتصق يسار الحالية: clampedDx + widthPx
-                    // سحب لليمين (clampedDx > 0) -> القادمة تلتصق يمين الحالية: clampedDx - widthPx
                     val incomingOffset = if (clampedDx < 0f) clampedDx + widthPx else clampedDx - widthPx
                     incoming.translationX = incomingOffset
                     return true
@@ -1111,15 +1278,8 @@ class MainActivity : Activity() {
         val widthPx = pagerViewport.width.takeIf { it > 0 }?.toFloat()
             ?: resources.displayMetrics.widthPixels.toFloat()
 
-        val isRtl = lang != "en"
         val movingForward = target > prev
-        // في RTL: الصفحة الأعلى رقماً يساراً فتدخل من اليسار (-widthPx) والحالية تخرج لليمين (+widthPx)
-        // في LTR: الصفحة الأعلى رقماً يميناً فتدخل من اليمين (+widthPx) والحالية تخرج لليسار (-widthPx)
-        val enterX = if (isRtl) {
-            if (movingForward) -widthPx else widthPx
-        } else {
-            if (movingForward) widthPx else -widthPx
-        }
+        val enterX = if (movingForward) widthPx else -widthPx
         val exitX = -enterX
 
         isAnimatingPage = true
@@ -1291,6 +1451,11 @@ class MainActivity : Activity() {
         }
         chartCard.addView(modeBtn)
 
+        chartCard.addView(tv(13f, true, p.muted).apply {
+            text = Strings.chartCaption(lang)
+            setPadding(dp(4), dp(6), dp(4), dp(2))
+        })
+
         chartView = ChartView(this).apply { applyPalette(p) }
         chartScrollView = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
@@ -1321,7 +1486,7 @@ class MainActivity : Activity() {
             setPadding(0, dp(6), 0, 0)
         }
         ringBtns.clear()
-        val ringNames = if (lang == "en") listOf("24h", "Total", "Volume") else listOf("24 س", "الإجمالي", "الصوت")
+        val ringNames = if (lang == "en") listOf("Range", "Total", "Volume") else listOf("الفترة", "الإجمالي", "الصوت")
         for (i in 0..2) {
             val b = Button(this).apply {
                 text = ringNames[i]
@@ -1410,13 +1575,28 @@ class MainActivity : Activity() {
         auditMetricsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         mainCard.addView(auditMetricsBox)
 
+        mainCard.addView(tv(15f, true, p.text).apply {
+            text = Strings.comparisonsTitle(lang)
+            setPadding(0, dp(8), 0, dp(8))
+        })
+        comparisonsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        mainCard.addView(comparisonsBox)
+
+        extremesHeaderTv = tv(15f, true, p.text).apply {
+            text = Strings.extremesTitle(lang)
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        mainCard.addView(extremesHeaderTv)
+        extremesBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        mainCard.addView(extremesBox)
+
         harshReportTv = tv(13.5f, false, p.text).apply {
             setPadding(dp(14), dp(12), dp(14), dp(12))
             setLineSpacing(dp(5).toFloat(), 1f)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
+            ).apply { topMargin = dp(10) }
         }
         mainCard.addView(harshReportTv)
         root.addView(mainCard)
@@ -1445,20 +1625,12 @@ class MainActivity : Activity() {
         langArBtn = Button(this).apply {
             text = "العربية"
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
-            setOnClickListener {
-                Store.setLang(this@MainActivity, "ar")
-                lastDevices = "__init__"
-                buildAppShell()
-            }
+            setOnClickListener { switchLanguage("ar") }
         }
         langEnBtn = Button(this).apply {
             text = "English"
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(6) }
-            setOnClickListener {
-                Store.setLang(this@MainActivity, "en")
-                lastDevices = "__init__"
-                buildAppShell()
-            }
+            setOnClickListener { switchLanguage("en") }
         }
         langRow.addView(langArBtn); langRow.addView(langEnBtn)
         mainCard.addView(langRow)
@@ -1467,7 +1639,10 @@ class MainActivity : Activity() {
             text = Strings.themeTitle(lang)
             setPadding(0, 0, 0, dp(8))
         })
-        val themeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val themeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(20))
+        }
         themeAutoBtn = Button(this).apply {
             text = Strings.themeAuto(lang)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) }
@@ -1486,8 +1661,82 @@ class MainActivity : Activity() {
         themeRow.addView(themeAutoBtn); themeRow.addView(themeLightBtn); themeRow.addView(themeDarkBtn)
         mainCard.addView(themeRow)
 
+        mainCard.addView(tv(15f, true, p.text).apply {
+            text = Strings.backupTitle(lang)
+            setPadding(0, 0, 0, dp(8))
+        })
+        exportBackupBtn = Button(this).apply {
+            text = Strings.exportBackupBtn(lang)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+            setOnClickListener { exportBackup() }
+        }
+        batteryOptBtn = Button(this).apply {
+            text = Strings.batteryOptBtn(lang)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener { openBatteryOptimizationSettings() }
+        }
+        mainCard.addView(exportBackupBtn)
+        mainCard.addView(batteryOptBtn)
+
         root.addView(mainCard)
         return ScrollView(this).apply { addView(root) }
+    }
+
+    private fun switchLanguage(newLang: String) {
+        Store.setLang(this, newLang)
+        val currentDevs = Store.devices(this)
+        val fallbackStatus = if (permissionDenied) {
+            Strings.btPermissionDenied(newLang)
+        } else if (currentDevs.isBlank()) {
+            Strings.btIdle(newLang)
+        } else {
+            val prefix = if (newLang == "en") "Connected: " else "سماعات متصلة: "
+            val names = currentDevs.split("\n").mapNotNull { it.split("|").getOrNull(1) }
+            if (names.isEmpty()) Strings.btIdle(newLang) else prefix + names.joinToString(", ")
+        }
+        Store.setStatus(this, fallbackStatus, currentDevs)
+        lastDevices = "__init__"
+        buildAppShell()
+        startTracking("RECHECK")
+    }
+
+    private fun exportBackup() {
+        val lang = Store.lang(this)
+        val text = Store.exportBackupText(this)
+        if (Store.sessions(this).isEmpty()) {
+            Toast.makeText(this, Strings.noBackupData(lang), Toast.LENGTH_SHORT).show()
+        }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "EarTime Backup")
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        try {
+            startActivity(Intent.createChooser(intent, Strings.shareBackupChooser(lang)))
+        } catch (_: Exception) {}
+    }
+
+    private fun openBatteryOptimizationSettings() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+                startActivity(intent)
+                return
+            }
+        } catch (_: Exception) {}
+        try {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:$packageName")
+            })
+        } catch (_: Exception) {}
     }
 
     private fun applyTheme(mode: String) {
@@ -1497,26 +1746,29 @@ class MainActivity : Activity() {
     }
 
     private fun buildBottomDotsBar(lang: String, p: AppPalette): LinearLayout {
-        dotViews.clear()
-        dotLabels.clear()
+        dotViews.fill(null)
+        dotLabels.fill(null)
         val titles = listOf(Strings.pageRings(lang), Strings.pageAnalytics(lang), Strings.pageSettings(lang))
+        val order = listOf(0, 1, 2)
+
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             setBackgroundColor(p.card)
             setPadding(dp(8), dp(10), dp(8), dp(14))
-            for (i in 0..2) {
+            for (pageIdx in order) {
                 val item = LinearLayout(this@MainActivity).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                    setOnClickListener { goToPage(i, animated = true) }
+                    setOnClickListener { goToPage(pageIdx, animated = true) }
                 }
                 val dot = View(this@MainActivity).apply {
                     layoutParams = LinearLayout.LayoutParams(dp(10), dp(10)).apply { bottomMargin = dp(4) }
                 }
                 val lbl = TextView(this@MainActivity).apply {
-                    text = titles[i]
+                    text = titles[pageIdx]
                     textSize = 11.5f
                     gravity = Gravity.CENTER
                     textAlignment = View.TEXT_ALIGNMENT_CENTER
@@ -1524,8 +1776,8 @@ class MainActivity : Activity() {
                 }
                 item.addView(dot)
                 item.addView(lbl)
-                dotViews.add(dot)
-                dotLabels.add(lbl)
+                dotViews[pageIdx] = dot
+                dotLabels[pageIdx] = lbl
                 addView(item)
             }
         }
@@ -1535,13 +1787,15 @@ class MainActivity : Activity() {
         val titles = listOf(Strings.pageRings(lang), Strings.pageAnalytics(lang), Strings.pageSettings(lang))
         for (i in 0..2) {
             val active = i == currentPage
-            dotViews[i].background = GradientDrawable().apply {
+            dotViews[i]?.background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(if (active) p.accent else p.border)
             }
-            dotLabels[i].text = titles[i]
-            dotLabels[i].setTextColor(if (active) p.accent else p.muted)
-            dotLabels[i].setTypeface(dotLabels[i].typeface, if (active) Typeface.BOLD else Typeface.NORMAL)
+            dotLabels[i]?.apply {
+                text = titles[i]
+                setTextColor(if (active) p.accent else p.muted)
+                setTypeface(typeface, if (active) Typeface.BOLD else Typeface.NORMAL)
+            }
         }
     }
 
@@ -1614,7 +1868,9 @@ class MainActivity : Activity() {
     }
 
     private fun pickDate(isStart: Boolean) {
-        val initialMs = if (isStart) Store.rangeStartDay(this) else Store.rangeEndDay(this)
+        val today = Store.todayStart()
+        val maxEndOfToday = today + 86_400_000L - 1L
+        val initialMs = minOf(if (isStart) Store.rangeStartDay(this) else Store.rangeEndDay(this), today)
         val cal = Calendar.getInstance().apply { timeInMillis = initialMs }
         DatePickerDialog(
             this,
@@ -1622,7 +1878,7 @@ class MainActivity : Activity() {
                 val picked = Calendar.getInstance().apply {
                     set(year, month, dayOfMonth, 0, 0, 0)
                     set(Calendar.MILLISECOND, 0)
-                }.timeInMillis
+                }.timeInMillis.coerceAtMost(today)
                 val startMs = Store.rangeStartDay(this)
                 val endMs = Store.rangeEndDay(this)
                 if (isStart) Store.setRange(this, picked, maxOf(picked, endMs), anchoredToToday = false)
@@ -1633,7 +1889,9 @@ class MainActivity : Activity() {
             cal.get(Calendar.YEAR),
             cal.get(Calendar.MONTH),
             cal.get(Calendar.DAY_OF_MONTH)
-        ).show()
+        ).apply {
+            datePicker.maxDate = maxEndOfToday
+        }.show()
     }
 
     private fun usageColor(hoursRatioOfDay: Float): Int = when {
@@ -1653,18 +1911,31 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 31) needed.add(Manifest.permission.BLUETOOTH_CONNECT)
         if (Build.VERSION.SDK_INT >= 33) needed.add(Manifest.permission.POST_NOTIFICATIONS)
         val missing = needed.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-        if (missing.isEmpty()) startTracking(action) else requestPermissions(missing.toTypedArray(), 1)
+        if (missing.isEmpty()) {
+            permissionDenied = false
+            startTracking(action)
+        } else {
+            requestPermissions(missing.toTypedArray(), 1)
+        }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        startTracking()
+        val btGranted = if (Build.VERSION.SDK_INT >= 31) {
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+        } else true
+        permissionDenied = !btGranted
+        if (btGranted) startTracking() else refresh()
     }
 
     private fun startTracking(action: String? = null) {
         if (Build.VERSION.SDK_INT >= 31 &&
             checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
-        ) return
+        ) {
+            permissionDenied = true
+            refresh()
+            return
+        }
         try {
             val i = Intent(this, TrackerService::class.java)
             if (action != null) i.action = action
@@ -1690,13 +1961,39 @@ class MainActivity : Activity() {
 
     private fun fmtMinutesOnly(ms: Long, lang: String): String {
         val mins = ms / 60_000L
-        return if (lang == "en") "${mins}m" else "$mins د"
+        if (mins < 60L) return if (lang == "en") "${mins}m" else "$mins د"
+        val h = mins / 60L
+        val rem = mins % 60L
+        return if (rem == 0L) {
+            if (lang == "en") "${h}h" else "$h س"
+        } else {
+            if (lang == "en") "${h}h ${rem}m" else "$h س $rem د"
+        }
     }
 
     private fun fmtHoursShort(ms: Long, lang: String): String {
         val h = ms / 3_600_000.0
         val unit = if (lang == "en") "h" else "س"
         return if (h < 10.0) String.format(Locale.US, "%.1f %s", h, unit) else "${h.toInt()} $unit"
+    }
+
+    private fun buildComparisonRow(title: String, currentMs: Long, prevMs: Long, lang: String): ComparisonRow {
+        val curStr = fmtHoursShort(currentMs, lang)
+        if (prevMs <= 0L) {
+            val noPrev = if (lang == "en") "— $curStr (no prior data)" else "— $curStr (لا بيانات سابقة)"
+            return ComparisonRow(title, noPrev, Color.parseColor("#64748B"))
+        }
+        val delta = currentMs - prevMs
+        val pct = ((delta * 100.0) / prevMs).toInt()
+        val sign = if (pct > 0) "+" else ""
+        val (arrow, col) = when {
+            delta > 60_000L -> "↑" to Color.parseColor("#DC2626")
+            delta < -60_000L -> "↓" to Color.parseColor("#16A34A")
+            else -> "→" to Color.parseColor("#64748B")
+        }
+        val prevStr = fmtHoursShort(prevMs, lang)
+        val vsWord = if (lang == "en") "vs" else "مقابل"
+        return ComparisonRow(title, "$arrow $curStr $vsWord $prevStr ($sign$pct%)", col)
     }
 
     private fun rebuildDevices(devs: String, lang: String, p: AppPalette) {
@@ -1728,8 +2025,17 @@ class MainActivity : Activity() {
         val p = ThemeManager.resolve(this, themeMode)
         val open = Store.openStart(this)
         val now = System.currentTimeMillis()
+        val today = Store.todayStart()
 
-        var st = Store.statusText(this).ifBlank { if (lang == "en") "Checking Bluetooth…" else "جارٍ التحقق من البلوتوث…" }
+        val btDeniedNow = Build.VERSION.SDK_INT >= 31 &&
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        permissionDenied = btDeniedNow
+
+        var st = if (btDeniedNow) {
+            Strings.btPermissionDenied(lang)
+        } else {
+            Store.statusText(this).ifBlank { if (lang == "en") "Checking Bluetooth…" else "جارٍ التحقق من البلوتوث…" }
+        }
         if (open > 0) st += "\n${Strings.activeSession(lang)}: ${fmt(now - open, lang)}"
         statusTv.text = st
 
@@ -1741,6 +2047,7 @@ class MainActivity : Activity() {
 
         val startDay = Store.rangeStartDay(this)
         val endDay = Store.rangeEndDay(this)
+        val anchoredToToday = Store.isRangeAnchoredToToday(this)
         fromBtn.text = "${Strings.fromLabel(lang)}: ${dateFmt.format(Date(startDay))}"
         toBtn.text = "${Strings.toLabel(lang)}: ${dateFmt.format(Date(endDay))}"
         stylePillButton(fromBtn, false, p)
@@ -1763,6 +2070,11 @@ class MainActivity : Activity() {
         var peakLabel = "—"
         var overDays = 0
 
+        var bestDayMs = Long.MAX_VALUE
+        var bestDayLabel = "—"
+        var worstDayMs = -1L
+        var worstDayLabel = "—"
+
         if (viewMode == "daily" && dayCount == 1) {
             val v = Store.volume(this, startDay)
             volSum = v[0]; volCnt = v[1]
@@ -1774,27 +2086,38 @@ class MainActivity : Activity() {
                 if (t > peakMs) { peakMs = t; peakLabel = "$h:00" }
                 points.add(ChartPoint("$h", t, fmtMinutesOnly(t, lang)))
             }
+            val dayEff = Store.effectiveDayMs(this, list, startDay, now)
+            if (dayEff >= 3_600_000L * 4) overDays++
         } else if (dayCount <= 90) {
             for (i in 0 until dayCount) {
-                val from = startDay + i * 86_400_000L
-                val to = from + 86_400_000L
-                val t = Store.total(list, from, to)
-                val v = Store.volume(this, from)
+                val dStart = startDay + i * 86_400_000L
+                val dEnd = dStart + 86_400_000L
+                val t = Store.total(list, dStart, dEnd)
+                val v = Store.volume(this, dStart)
+                val dayEff = Store.effectiveDayMs(this, list, dStart, now)
                 totalMs += t
                 volSum += v[0]; volCnt += v[1]
-                if (t >= 3_600_000L * 4) overDays++
-                val lbl = shortDayFmt.format(Date(from))
+                if (dayEff >= 3_600_000L * 4) overDays++
+                val lbl = shortDayFmt.format(Date(dStart))
                 if (t > peakMs) { peakMs = t; peakLabel = lbl }
+                if (dStart != today && dayEff > 0L) {
+                    if (dayEff < bestDayMs) { bestDayMs = dayEff; bestDayLabel = lbl }
+                    if (dayEff > worstDayMs) { worstDayMs = dayEff; worstDayLabel = lbl }
+                }
                 points.add(ChartPoint(lbl, t, fmtMinutesOnly(t, lang)))
             }
         } else {
             for (i in 0 until dayCount) {
                 val dStart = startDay + i * 86_400_000L
-                val dEnd = dStart + 86_400_000L
-                val dt = Store.total(list, dStart, dEnd)
                 val v = Store.volume(this, dStart)
+                val dayEff = Store.effectiveDayMs(this, list, dStart, now)
                 volSum += v[0]; volCnt += v[1]
-                if (dt >= 3_600_000L * 4) overDays++
+                if (dayEff >= 3_600_000L * 4) overDays++
+                val lbl = shortDayFmt.format(Date(dStart))
+                if (dStart != today && dayEff > 0L) {
+                    if (dayEff < bestDayMs) { bestDayMs = dayEff; bestDayLabel = lbl }
+                    if (dayEff > worstDayMs) { worstDayMs = dayEff; worstDayLabel = lbl }
+                }
             }
             val cur = Calendar.getInstance().apply { timeInMillis = startDay; set(Calendar.DAY_OF_MONTH, 1) }
             val endCal = Calendar.getInstance().apply { timeInMillis = endDay }
@@ -1812,7 +2135,11 @@ class MainActivity : Activity() {
             }
         }
 
-        val rangeKey = "$viewMode|$startDay|$endDay|$chartType"
+        val effectiveRangeMs = Store.effectiveRangeMs(this, list, startDay, endDay, now)
+        val rawActiveRangeMs = Store.rawActiveListeningRangeMs(this, startDay, endDay).coerceAtMost(totalMs)
+        val activeRatioPct = if (totalMs > 0L) ((rawActiveRangeMs * 100.0) / totalMs).toInt().coerceIn(0, 100) else 0
+
+        val rangeKey = "$viewMode|$startDay|$endDay|$chartType|$anchoredToToday"
         val shouldScrollToEnd = rangeKey != lastChartRangeKey
         lastChartRangeKey = rangeKey
 
@@ -1823,12 +2150,12 @@ class MainActivity : Activity() {
             }
         }
 
-        val daysSinceInstall = (((Store.todayStart() - Store.installDayStart(this)) / 86_400_000L).toInt() + 1)
+        val daysSinceInstall = (((today - Store.installDayStart(this)) / 86_400_000L).toInt() + 1)
             .coerceAtLeast(1)
         val capHoursSinceInstall = daysSinceInstall * 24L
-        val sinceInstallMs = Store.total(list, Store.installDayStart(this), now)
+        val sinceInstallMs = Store.effectiveRangeMs(this, list, Store.installDayStart(this), today, now)
 
-        val avgRatio = (totalMs.toFloat() / (dayCount * 86_400_000L)).coerceIn(0f, 1f)
+        val avgRatio = (effectiveRangeMs.toFloat() / (dayCount * 86_400_000L)).coerceIn(0f, 1f)
         val totalFrac = (sinceInstallMs.toFloat() / (capHoursSinceInstall * 3_600_000L)).coerceIn(0f, 1f)
         val avgVol = if (volCnt > 0) (volSum / volCnt).toInt() else 0
         val volFrac = (avgVol / 100f).coerceIn(0f, 1f)
@@ -1836,8 +2163,8 @@ class MainActivity : Activity() {
         val unit = if (lang == "en") "h" else "س"
         ringItems = listOf(
             RingStat(
-                title = Strings.ringTodayTitle(lang),
-                summaryValue = "${fmtHoursShort(totalMs, lang)} / ${dayCount * 24} $unit",
+                title = Strings.ringRangeTitle(lang, viewMode, dayCount, anchoredToToday),
+                summaryValue = "${fmtHoursShort(effectiveRangeMs, lang)} / ${dayCount * 24} $unit",
                 fraction = avgRatio,
                 arcColor = usageColor(avgRatio)
             ),
@@ -1860,8 +2187,8 @@ class MainActivity : Activity() {
         styleRingButtons(p)
 
         val safeBudgetMs = dayCount * 2L * 3_600_000L
-        val doseRatioPct = if (safeBudgetMs > 0L) ((totalMs * 100.0) / safeBudgetMs).toInt() else 0
-        val avgDailyMs = totalMs / dayCount
+        val doseRatioPct = if (safeBudgetMs > 0L) ((effectiveRangeMs * 100.0) / safeBudgetMs).toInt() else 0
+        val avgDailyMs = effectiveRangeMs / dayCount
         val burnHoursPerDay = avgDailyMs / 3_600_000.0
 
         val volPenalty = when {
@@ -1900,17 +2227,53 @@ class MainActivity : Activity() {
             if (volDelta >= 0) "+$volDelta%" else "$volDelta%"
         } else "N/A"
 
+        // مقارنات الفترات: البارحة بما قبلها، الأسبوع الحالي بالماضي، الشهر الحالي بالماضي
+        val yesterday = today - 86_400_000L
+        val dayBeforeYesterday = today - 2 * 86_400_000L
+        val yesterdayEff = Store.effectiveDayMs(this, list, yesterday, now)
+        val dayBeforeYesterdayEff = Store.effectiveDayMs(this, list, dayBeforeYesterday, now)
+
+        val curWeekStart = today - 6 * 86_400_000L
+        val prevWeekStart = today - 13 * 86_400_000L
+        val prevWeekEnd = today - 7 * 86_400_000L
+        val curWeekEff = Store.effectiveRangeMs(this, list, curWeekStart, today, now)
+        val prevWeekEff = Store.effectiveRangeMs(this, list, prevWeekStart, prevWeekEnd, now)
+
+        val curMonthStart = today - 29 * 86_400_000L
+        val prevMonthStart = today - 59 * 86_400_000L
+        val prevMonthEnd = today - 30 * 86_400_000L
+        val curMonthEff = Store.effectiveRangeMs(this, list, curMonthStart, today, now)
+        val prevMonthEff = Store.effectiveRangeMs(this, list, prevMonthStart, prevMonthEnd, now)
+
+        val comparisons = if (lang == "en") {
+            listOf(
+                buildComparisonRow("Yesterday vs Day Before", yesterdayEff, dayBeforeYesterdayEff, lang),
+                buildComparisonRow("This Week vs Last Week", curWeekEff, prevWeekEff, lang),
+                buildComparisonRow("This Month vs Last Month", curMonthEff, prevMonthEff, lang)
+            )
+        } else {
+            listOf(
+                buildComparisonRow("البارحة مقابل ما قبلها", yesterdayEff, dayBeforeYesterdayEff, lang),
+                buildComparisonRow("هذا الأسبوع مقابل الماضي", curWeekEff, prevWeekEff, lang),
+                buildComparisonRow("هذا الشهر مقابل الماضي", curMonthEff, prevMonthEff, lang)
+            )
+        }
+
+        val showExtremes = dayCount > 1 && bestDayMs != Long.MAX_VALUE && worstDayMs >= 0L
+        val bestDayText = if (showExtremes) "$bestDayLabel (${fmt(bestDayMs, lang)})" else "—"
+        val worstDayText = if (showExtremes) "$worstDayLabel (${fmt(worstDayMs, lang)})" else "—"
+
         val harshReport = if (lang == "en") {
             val volNote = if (volCnt == 0L) "No volume samples recorded."
             else if (avgVol >= 75) "Volume ($avgVol%) is in the danger zone (-$volPenalty pts)."
             else "Volume ($avgVol%) penalty: -$volPenalty pts."
-            val doseNote = "Dose at $doseRatioPct% of 2h/day budget (-$dosePenalty pts)."
+            val doseNote = "Effective dose at $doseRatioPct% of 2h/day budget (-$dosePenalty pts)."
             "$volNote $doseNote Violations: -$violationPenalty pts."
         } else {
             val volNote = if (volCnt == 0L) "لا توجد عينات صوت مسجلة."
             else if (avgVol >= 75) "الصوت ($avgVol%) في منطقة الخطر السمعي (خصم $volPenalty نقطة)."
             else "أثر الصوت ($avgVol%): خصم $volPenalty نقطة."
-            val doseNote = "الجرعة $doseRatioPct% من سقف 2 س/يوم (خصم $dosePenalty نقطة)."
+            val doseNote = "الاستماع المعتمد $doseRatioPct% من سقف 2 س/يوم (خصم $dosePenalty نقطة)."
             "$volNote $doseNote أيام التجاوز: خصم $violationPenalty نقطة."
         }
 
@@ -1918,12 +2281,19 @@ class MainActivity : Activity() {
             safetyScore = score,
             verdictCode = verdictCode,
             verdictColor = verdictColor,
+            connectedText = fmt(totalMs, lang),
+            activeListeningText = fmt(rawActiveRangeMs, lang),
+            activeRatioText = "$activeRatioPct%",
             doseRatioText = "$doseRatioPct%",
             volDeltaText = volDeltaText,
-            peakLabel = if (peakMs > 0L) "$peakLabel (${fmt(peakMs, lang)})" else "—",
             avgDailyText = fmt(avgDailyMs, lang),
-            overDaysText = "$overDays/$dayCount",
             burnRateText = String.format(Locale.US, "%.2f %s/d", burnHoursPerDay, unit),
+            peakLabel = if (peakMs > 0L) "$peakLabel (${fmt(peakMs, lang)})" else "—",
+            overDaysText = "$overDays/$dayCount",
+            comparisons = comparisons,
+            showExtremes = showExtremes,
+            bestDayText = bestDayText,
+            worstDayText = worstDayText,
             harshReport = harshReport
         )
 
@@ -1947,6 +2317,9 @@ class MainActivity : Activity() {
         auditMetricsBox.removeAllViews()
         val rows = if (lang == "en") {
             listOf(
+                "Connected Time" to a.connectedText,
+                "Active Listening (Audio On)" to a.activeListeningText,
+                "Active Share" to a.activeRatioText,
                 "Safe Dose Ratio" to a.doseRatioText,
                 "Volume Delta (vs 60%)" to a.volDeltaText,
                 "Daily Average" to a.avgDailyText,
@@ -1956,6 +2329,9 @@ class MainActivity : Activity() {
             )
         } else {
             listOf(
+                "وقت الاتصال" to a.connectedText,
+                "وقت الاستماع الفعلي (صوت يعمل)" to a.activeListeningText,
+                "نسبة الاستماع الفعلي" to a.activeRatioText,
                 "نسبة الجرعة الآمنة" to a.doseRatioText,
                 "انحراف الصوت (عن 60%)" to a.volDeltaText,
                 "المتوسط اليومي" to a.avgDailyText,
@@ -1989,6 +2365,74 @@ class MainActivity : Activity() {
             auditMetricsBox.addView(r)
         }
 
+        comparisonsBox.removeAllViews()
+        for (cmp in a.comparisons) {
+            val r = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(12).toFloat()
+                    setColor(p.soft)
+                    setStroke(dp(1), p.border)
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+            }
+            r.addView(tv(13f, false, p.muted).apply {
+                text = cmp.label
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            r.addView(tv(13f, true, cmp.color).apply {
+                text = cmp.value
+                textDirection = View.TEXT_DIRECTION_LTR
+            })
+            comparisonsBox.addView(r)
+        }
+
+        extremesBox.removeAllViews()
+        val vis = if (a.showExtremes) View.VISIBLE else View.GONE
+        extremesHeaderTv.visibility = vis
+        extremesBox.visibility = vis
+        if (a.showExtremes) {
+            val extRows = if (lang == "en") {
+                listOf(
+                    "Best Day (Lowest)" to a.bestDayText,
+                    "Worst Day (Highest)" to a.worstDayText
+                )
+            } else {
+                listOf(
+                    "أفضل يوم (الأقل)" to a.bestDayText,
+                    "أسوأ يوم (الأعلى)" to a.worstDayText
+                )
+            }
+            for ((k, v) in extRows) {
+                val r = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(dp(14), dp(10), dp(14), dp(10))
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(12).toFloat()
+                        setColor(p.soft)
+                        setStroke(dp(1), p.border)
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(8) }
+                }
+                r.addView(tv(13f, false, p.muted).apply {
+                    text = k
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                r.addView(tv(13.5f, true, p.text).apply {
+                    text = v
+                    textDirection = View.TEXT_DIRECTION_LTR
+                })
+                extremesBox.addView(r)
+            }
+        }
+
         harshReportTv.text = a.harshReport
         harshReportTv.background = GradientDrawable().apply {
             cornerRadius = dp(12).toFloat()
@@ -2003,5 +2447,7 @@ class MainActivity : Activity() {
         stylePillButton(themeAutoBtn, themeMode == "auto", p)
         stylePillButton(themeLightBtn, themeMode == "light", p)
         stylePillButton(themeDarkBtn, themeMode == "dark", p)
+        stylePillButton(exportBackupBtn, false, p)
+        stylePillButton(batteryOptBtn, false, p)
     }
 }
