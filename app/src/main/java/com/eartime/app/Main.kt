@@ -3,6 +3,7 @@ package com.eartime.app
 import android.Manifest
 import android.app.Activity
 import android.app.DatePickerDialog
+import android.app.Dialog
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -18,6 +19,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -45,6 +47,103 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+
+// ================================================================
+// نظام الثيم واللغة
+// ================================================================
+data class AppPalette(
+    val bg: Int,
+    val card: Int,
+    val soft: Int,
+    val border: Int,
+    val text: Int,
+    val muted: Int,
+    val accent: Int,
+    val accentSoft: Int,
+    val bubbleBg: Int,
+    val bubbleText: Int,
+    val track: Int,
+    val isDark: Boolean
+)
+
+object ThemeManager {
+    fun resolve(context: Context, mode: String): AppPalette {
+        val dark = when (mode) {
+            "dark" -> true
+            "light" -> false
+            else -> (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+        }
+        return if (dark) {
+            AppPalette(
+                bg = Color.parseColor("#0B1120"),
+                card = Color.parseColor("#111827"),
+                soft = Color.parseColor("#1E293B"),
+                border = Color.parseColor("#334155"),
+                text = Color.parseColor("#F8FAFC"),
+                muted = Color.parseColor("#94A3B8"),
+                accent = Color.parseColor("#14B8A6"),
+                accentSoft = Color.parseColor("#134E4A"),
+                bubbleBg = Color.parseColor("#F8FAFC"),
+                bubbleText = Color.parseColor("#0F172A"),
+                track = Color.parseColor("#334155"),
+                isDark = true
+            )
+        } else {
+            AppPalette(
+                bg = Color.parseColor("#F8FAFC"),
+                card = Color.parseColor("#FFFFFF"),
+                soft = Color.parseColor("#F1F5F9"),
+                border = Color.parseColor("#E2E8F0"),
+                text = Color.parseColor("#0F172A"),
+                muted = Color.parseColor("#475569"),
+                accent = Color.parseColor("#0F766E"),
+                accentSoft = Color.parseColor("#ECFDF5"),
+                bubbleBg = Color.parseColor("#0F172A"),
+                bubbleText = Color.parseColor("#FFFFFF"),
+                track = Color.parseColor("#E2E8F0"),
+                isDark = false
+            )
+        }
+    }
+}
+
+object Strings {
+    fun isEn(lang: String) = lang == "en"
+    fun appTitle(lang: String) = "EarTime"
+    fun btOff(lang: String) = if (isEn(lang)) "Bluetooth is off" else "البلوتوث مغلق"
+    fun btIdle(lang: String) = if (isEn(lang)) "Bluetooth on, no connection" else "البلوتوث مفتوح بدون اتصال"
+    fun noDevices(lang: String) = if (isEn(lang)) "No connected devices" else "لا توجد أجهزة متصلة حالياً"
+    fun activeSession(lang: String) = if (isEn(lang)) "Current session" else "مدة الجلسة الحالية"
+    fun fromLabel(lang: String) = if (isEn(lang)) "From" else "من"
+    fun toLabel(lang: String) = if (isEn(lang)) "To" else "إلى"
+    fun bars(lang: String) = if (isEn(lang)) "Bars" else "أعمدة"
+    fun line(lang: String) = if (isEn(lang)) "Line" else "منحنى"
+    fun viewPrefix(lang: String) = if (isEn(lang)) "View" else "العرض"
+    fun pickViewTitle(lang: String) = if (isEn(lang)) "Choose view mode" else "اختر نمط العرض"
+    fun modeName(lang: String, mode: String) = when (mode) {
+        "weekly" -> if (isEn(lang)) "Weekly (7d)" else "أسبوعي"
+        "monthly" -> if (isEn(lang)) "Monthly (30d)" else "شهري"
+        "yearly" -> if (isEn(lang)) "Yearly (12m)" else "سنوي"
+        else -> if (isEn(lang)) "Daily (24h)" else "يومي"
+    }
+    fun ringTodayTitle(lang: String) = if (isEn(lang)) "Today (24h)" else "اليوم (24 ساعة)"
+    fun ringTotalTitle(lang: String) = if (isEn(lang)) "Total Since Install" else "الإجمالي منذ التحميل"
+    fun ringVolTitle(lang: String) = if (isEn(lang)) "Average Volume" else "متوسط الصوت"
+    fun pageRings(lang: String) = if (isEn(lang)) "Rings" else "الدوائر"
+    fun pageAnalytics(lang: String) = if (isEn(lang)) "Audit" else "التحليل"
+    fun pageSettings(lang: String) = if (isEn(lang)) "Interface" else "الواجهة"
+    fun languageTitle(lang: String) = if (isEn(lang)) "Language" else "اللغة"
+    fun themeTitle(lang: String) = if (isEn(lang)) "Theme" else "المظهر"
+    fun themeAuto(lang: String) = if (isEn(lang)) "Auto" else "تلقائي"
+    fun themeLight(lang: String) = if (isEn(lang)) "Light" else "فاتح"
+    fun themeDark(lang: String) = if (isEn(lang)) "Dark" else "داكن"
+    fun enableTracking(lang: String) = if (isEn(lang)) "Enable / Refresh Tracking" else "تفعيل / تحديث التتبع"
+    fun legendNote(lang: String) = if (isEn(lang))
+        "Colors: Green (safe), Blue (approaching limit), Red (above WHO limit)."
+    else
+        "الألوان: أخضر (آمن)، أزرق (اقتراب من الحد)، أحمر (تجاوز الحد الموصى به)."
+}
 
 // ================================================================
 // التخزين الدائم
@@ -80,10 +179,7 @@ object Store {
     fun installDayStart(c: Context): Long {
         val cur = p(c).getLong("install_day_ms", 0L)
         if (cur > 0L) return cur
-        val dayStart = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
+        val dayStart = todayStart()
         p(c).edit().putLong("install_day_ms", dayStart).apply()
         return dayStart
     }
@@ -164,12 +260,17 @@ object Store {
         p(c).edit().putLong("range_start", a).putLong("range_end", b).apply()
     }
 
-    // "daily" | "weekly" | "monthly" | "yearly"
     fun viewMode(c: Context): String = p(c).getString("view_mode", "daily") ?: "daily"
     fun setViewMode(c: Context, mode: String) = p(c).edit().putString("view_mode", mode).apply()
 
     fun chartType(c: Context): String = p(c).getString("chart_type", "bar") ?: "bar"
     fun setChartType(c: Context, t: String) = p(c).edit().putString("chart_type", t).apply()
+
+    fun lang(c: Context): String = p(c).getString("lang", "ar") ?: "ar"
+    fun setLang(c: Context, l: String) = p(c).edit().putString("lang", l).apply()
+
+    fun themeMode(c: Context): String = p(c).getString("theme_mode", "auto") ?: "auto"
+    fun setThemeMode(c: Context, m: String) = p(c).edit().putString("theme_mode", m).apply()
 }
 
 // ================================================================
@@ -195,13 +296,13 @@ fun categoryOf(c: Context, d: BluetoothDevice): String {
     }
 }
 
-fun catLabel(cat: String): String = when (cat) {
-    "headphones" -> "سماعة"
-    "car" -> "سيارة"
-    "phone" -> "هاتف"
-    "computer" -> "كمبيوتر"
-    "speaker" -> "مكبر صوت"
-    else -> "جهاز آخر"
+fun catLabel(cat: String, lang: String = "ar"): String = when (cat) {
+    "headphones" -> if (lang == "en") "Headphones" else "سماعة"
+    "car" -> if (lang == "en") "Car" else "سيارة"
+    "phone" -> if (lang == "en") "Phone" else "هاتف"
+    "computer" -> if (lang == "en") "PC" else "كمبيوتر"
+    "speaker" -> if (lang == "en") "Speaker" else "مكبر صوت"
+    else -> if (lang == "en") "Other" else "جهاز آخر"
 }
 
 // ================================================================
@@ -253,7 +354,7 @@ class TrackerService : Service() {
         }
 
     private fun nameOf(d: BluetoothDevice): String =
-        try { d.name ?: "جهاز" } catch (_: SecurityException) { "جهاز" }
+        try { d.name ?: "Device" } catch (_: SecurityException) { "Device" }
 
     override fun onCreate() {
         super.onCreate()
@@ -262,7 +363,7 @@ class TrackerService : Service() {
         if (open > 0) Store.end(this, maxOf(open, Store.lastAlive(this)))
 
         getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel("eartime", "تتبع السماعة", NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel("eartime", "EarTime Tracker", NotificationManager.IMPORTANCE_LOW)
         )
         val filter = IntentFilter().apply {
             addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
@@ -338,6 +439,7 @@ class TrackerService : Service() {
     }
 
     private fun update() {
+        val lang = Store.lang(this)
         val heads = headphones()
         val others = connected.values.filter { categoryOf(this, it) != "headphones" }
 
@@ -345,19 +447,21 @@ class TrackerService : Service() {
 
         val sb = StringBuilder()
         if (!btOn) {
-            sb.append("البلوتوث مغلق")
+            sb.append(Strings.btOff(lang))
         } else if (connected.isEmpty()) {
-            sb.append("البلوتوث مفتوح بدون اتصال")
+            sb.append(Strings.btIdle(lang))
         } else {
             if (heads.isNotEmpty()) {
-                sb.append("سماعات متصلة: ")
-                    .append(heads.joinToString("، ") { nameOf(it) })
+                val prefix = if (lang == "en") "Connected: " else "سماعات متصلة: "
+                sb.append(prefix).append(heads.joinToString(", ") { nameOf(it) })
             } else {
-                sb.append("متصل بأجهزة ليست سماعات")
+                sb.append(if (lang == "en") "Connected to non-headphones" else "متصل بأجهزة ليست سماعات")
             }
             if (others.isNotEmpty()) {
-                sb.append("\nأجهزة أخرى: ")
-                    .append(others.joinToString("، ") { nameOf(it) + " (" + catLabel(categoryOf(this, it)) + ")" })
+                val p2 = if (lang == "en") "\nOther: " else "\nأجهزة أخرى: "
+                sb.append(p2).append(others.joinToString(", ") {
+                    nameOf(it) + " (" + catLabel(categoryOf(this, it), lang) + ")"
+                })
             }
         }
         statusLine = sb.toString()
@@ -403,50 +507,48 @@ class ChartView(context: Context) : View(context) {
     private var points: List<ChartPoint> = emptyList()
     private var mode: String = "bar"
     private var selectedIndex: Int = -1
+    private var palette: AppPalette = ThemeManager.resolve(context, "auto")
 
     private val d = resources.displayMetrics.density
     private fun dp(v: Float) = v * d
 
-    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#E2E8F0")
-        strokeWidth = dp(1f)
-    }
-    private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#0F766E")
-    }
-    private val barSelectedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#115E59")
-    }
+    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = dp(1f) }
+    private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val barSelectedPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#0F766E")
         style = Paint.Style.STROKE
         strokeWidth = dp(2.8f)
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
-    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#260F766E")
-        style = Paint.Style.FILL
-    }
-    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#0F766E")
-    }
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#475569")
         textSize = dp(10.5f)
         textAlign = Paint.Align.CENTER
     }
-    private val infoBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#0F172A")
-    }
+    private val infoBgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val infoTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
         textSize = dp(11.5f)
         textAlign = Paint.Align.CENTER
     }
 
     private var slotWidthPx: Float = dp(56f)
     private var chartLeftPx: Float = dp(16f)
+
+    fun applyPalette(p: AppPalette) {
+        palette = p
+        gridPaint.color = p.border
+        barPaint.color = p.accent
+        barSelectedPaint.color = if (p.isDark) Color.parseColor("#2DD4BF") else Color.parseColor("#115E59")
+        linePaint.color = p.accent
+        fillPaint.color = if (p.isDark) Color.parseColor("#3314B8A6") else Color.parseColor("#260F766E")
+        dotPaint.color = p.accent
+        labelPaint.color = p.muted
+        infoBgPaint.color = p.bubbleBg
+        infoTextPaint.color = p.bubbleText
+        invalidate()
+    }
 
     fun setData(pts: List<ChartPoint>, chartMode: String) {
         points = pts
@@ -563,18 +665,24 @@ data class RingStat(
 )
 
 class RingGaugeView(context: Context) : View(context) {
-    private var stat: RingStat = RingStat("اليوم (24 ساعة)", "0 / 24 س", 0f, Color.parseColor("#16A34A"))
+    private var stat: RingStat = RingStat("", "", 0f, Color.parseColor("#16A34A"))
+    private var trackColor: Int = Color.parseColor("#E2E8F0")
     private val d = resources.displayMetrics.density
     private fun dp(v: Float) = v * d
 
     private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#E2E8F0")
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.BUTT
     }
     private val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
+    }
+
+    fun setTrackColor(c: Int) {
+        trackColor = c
+        trackPaint.color = c
+        invalidate()
     }
 
     fun setStat(s: RingStat) {
@@ -591,6 +699,7 @@ class RingGaugeView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val stroke = dp(16f)
+        trackPaint.color = trackColor
         trackPaint.strokeWidth = stroke
         arcPaint.strokeWidth = stroke
 
@@ -608,34 +717,78 @@ class RingGaugeView(context: Context) : View(context) {
 }
 
 // ================================================================
-// كاروسيل الدوائر الثلاث — السحب في كامل المربع الكبير
+// نظام 3 صفحات متكامل: (1) الدوائر (2) التحليل الصارم (3) الواجهة
 // ================================================================
-class StatsCarouselView(context: Context) : LinearLayout(context) {
-    private val titleTv = TextView(context)
-    private val valueTv = TextView(context)
-    private val gauge = RingGaugeView(context)
-    private val dotsRow = LinearLayout(context)
-    private val dots = ArrayList<View>(3)
-    private var items: List<RingStat> = emptyList()
-    private var index = 0
-    private var startX = 0f
-    private var startY = 0f
-    private var swiping = false
+data class AnalyticsSummary(
+    val safetyScore: Int,
+    val verdictCode: String,
+    val verdictColor: Int,
+    val doseRatioText: String,
+    val volDeltaText: String,
+    val peakLabel: String,
+    val avgDailyText: String,
+    val overDaysText: String,
+    val burnRateText: String,
+    val harshReport: String
+)
+
+class ThreePageHubView(
+    context: Context,
+    private val onLangChange: (String) -> Unit,
+    private val onThemeChange: (String) -> Unit
+) : LinearLayout(context) {
 
     private val d = resources.displayMetrics.density
     private fun dp(v: Int) = (v * d).toInt()
 
+    private var pageIndex = 0
+    private var ringIndex = 0
+    private var ringItems: List<RingStat> = emptyList()
+    private var palette: AppPalette = ThemeManager.resolve(context, "auto")
+    private var lang: String = "ar"
+    private var themeMode: String = "auto"
+
+    private val page1Box = LinearLayout(context)
+    private val page2Box = LinearLayout(context)
+    private val page3Box = LinearLayout(context)
+
+    // صفحة 1
+    private val ringTitleTv = TextView(context)
+    private val ringValueTv = TextView(context)
+    private val ringGauge = RingGaugeView(context)
+    private val ringSwitchRow = LinearLayout(context)
+    private val ringBtns = ArrayList<Button>(3)
+
+    // صفحة 2
+    private val scoreTv = TextView(context)
+    private val statusBadgeTv = TextView(context)
+    private val metricsGrid = LinearLayout(context)
+    private val tipTv = TextView(context)
+
+    // صفحة 3
+    private val langTitleTv = TextView(context)
+    private val langArBtn = Button(context)
+    private val langEnBtn = Button(context)
+    private val themeTitleTv = TextView(context)
+    private val themeAutoBtn = Button(context)
+    private val themeLightBtn = Button(context)
+    private val themeDarkBtn = Button(context)
+
+    // النقاط الثلاث السفلية
+    private val dotsRow = LinearLayout(context)
+    private val dots = ArrayList<View>(3)
+    private val dotLabels = ArrayList<TextView>(3)
+
+    private var startX = 0f
+    private var startY = 0f
+    private var swiping = false
+
     private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
-        override fun onFling(
-            e1: MotionEvent?,
-            e2: MotionEvent,
-            velocityX: Float,
-            velocityY: Float
-        ): Boolean {
+        override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
             if (e1 == null) return false
             val dx = e2.x - e1.x
             if (Math.abs(dx) > Math.abs(e2.y - e1.y) && Math.abs(dx) > dp(24)) {
-                if (dx < 0) setIndex((index + 1) % 3) else setIndex((index + 2) % 3)
+                setPage(if (dx < 0) (pageIndex + 1) % 3 else (pageIndex + 2) % 3)
                 return true
             }
             return false
@@ -644,84 +797,307 @@ class StatsCarouselView(context: Context) : LinearLayout(context) {
 
     init {
         orientation = VERTICAL
-        gravity = Gravity.CENTER_HORIZONTAL
-        setPadding(dp(8), dp(12), dp(8), dp(10))
-        background = GradientDrawable().apply {
-            cornerRadius = dp(14).toFloat()
-            setColor(Color.parseColor("#F8FAFC"))
-            setStroke(dp(1), Color.parseColor("#E2E8F0"))
-        }
+        setPadding(dp(10), dp(12), dp(10), dp(12))
 
-        titleTv.textSize = 15.5f
-        titleTv.setTypeface(titleTv.typeface, Typeface.BOLD)
-        titleTv.setTextColor(Color.parseColor("#0F172A"))
-        titleTv.gravity = Gravity.CENTER
-        addView(titleTv)
+        buildPage1()
+        buildPage2()
+        buildPage3()
 
-        valueTv.textSize = 14f
-        valueTv.setTypeface(valueTv.typeface, Typeface.BOLD)
-        valueTv.gravity = Gravity.CENTER
-        valueTv.setPadding(0, dp(2), 0, dp(6))
-        addView(valueTv)
-
-        addView(gauge)
+        addView(page1Box)
+        addView(page2Box)
+        addView(page3Box)
 
         dotsRow.orientation = HORIZONTAL
         dotsRow.gravity = Gravity.CENTER
-        dotsRow.setPadding(0, dp(8), 0, dp(2))
+        dotsRow.setPadding(0, dp(12), 0, dp(2))
         for (i in 0..2) {
-            val dot = View(context).apply {
-                layoutParams = LayoutParams(dp(10), dp(10)).apply {
-                    marginStart = dp(6)
-                    marginEnd = dp(6)
-                }
+            val item = LinearLayout(context).apply {
+                orientation = VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+                setOnClickListener { setPage(i) }
             }
+            val dot = View(context).apply {
+                layoutParams = LayoutParams(dp(10), dp(10)).apply { bottomMargin = dp(4) }
+            }
+            val lbl = TextView(context).apply {
+                textSize = 11f
+                gravity = Gravity.CENTER
+            }
+            item.addView(dot)
+            item.addView(lbl)
             dots.add(dot)
-            dotsRow.addView(dot)
+            dotLabels.add(lbl)
+            dotsRow.addView(item)
         }
         addView(dotsRow)
+        setPage(0)
+    }
+
+    private fun buildPage1() {
+        page1Box.orientation = VERTICAL
+        page1Box.gravity = Gravity.CENTER_HORIZONTAL
+
+        ringTitleTv.textSize = 16f
+        ringTitleTv.setTypeface(ringTitleTv.typeface, Typeface.BOLD)
+        ringTitleTv.gravity = Gravity.CENTER
+        page1Box.addView(ringTitleTv)
+
+        ringValueTv.textSize = 14.5f
+        ringValueTv.setTypeface(ringValueTv.typeface, Typeface.BOLD)
+        ringValueTv.gravity = Gravity.CENTER
+        ringValueTv.setPadding(0, dp(2), 0, dp(4))
+        page1Box.addView(ringValueTv)
+
+        page1Box.addView(ringGauge)
+
+        ringSwitchRow.orientation = HORIZONTAL
+        ringSwitchRow.gravity = Gravity.CENTER
+        for (i in 0..2) {
+            val b = Button(context).apply {
+                textSize = 11.5f
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+                layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = dp(3); marginEnd = dp(3)
+                }
+                setOnClickListener {
+                    ringIndex = i
+                    if (i in ringItems.indices) applyRing(ringItems[i])
+                    styleRingButtons()
+                }
+            }
+            ringBtns.add(b)
+            ringSwitchRow.addView(b)
+        }
+        page1Box.addView(ringSwitchRow)
+    }
+
+    private fun buildPage2() {
+        page2Box.orientation = VERTICAL
+        page2Box.setPadding(dp(6), dp(4), dp(6), dp(4))
+
+        val headRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(10))
+        }
+        scoreTv.textSize = 24f
+        scoreTv.setTypeface(scoreTv.typeface, Typeface.BOLD)
+        scoreTv.layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+
+        statusBadgeTv.textSize = 12f
+        statusBadgeTv.setTypeface(statusBadgeTv.typeface, Typeface.BOLD)
+        statusBadgeTv.setPadding(dp(12), dp(6), dp(12), dp(6))
+        headRow.addView(scoreTv)
+        headRow.addView(statusBadgeTv)
+        page2Box.addView(headRow)
+
+        metricsGrid.orientation = VERTICAL
+        page2Box.addView(metricsGrid)
+
+        tipTv.textSize = 12.5f
+        tipTv.setPadding(dp(12), dp(10), dp(12), dp(10))
+        tipTv.setLineSpacing(dp(4).toFloat(), 1f)
+        page2Box.addView(tipTv)
+    }
+
+    private fun buildPage3() {
+        page3Box.orientation = VERTICAL
+        page3Box.setPadding(dp(6), dp(6), dp(6), dp(6))
+
+        langTitleTv.textSize = 15f
+        langTitleTv.setTypeface(langTitleTv.typeface, Typeface.BOLD)
+        langTitleTv.setPadding(0, 0, 0, dp(8))
+        page3Box.addView(langTitleTv)
+
+        val langRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            setPadding(0, 0, 0, dp(14))
+        }
+        langArBtn.text = "العربية"
+        langEnBtn.text = "English"
+        for (btn in listOf(langArBtn, langEnBtn)) {
+            btn.layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(4); marginEnd = dp(4)
+            }
+        }
+        langArBtn.setOnClickListener { onLangChange("ar") }
+        langEnBtn.setOnClickListener { onLangChange("en") }
+        langRow.addView(langArBtn)
+        langRow.addView(langEnBtn)
+        page3Box.addView(langRow)
+
+        themeTitleTv.textSize = 15f
+        themeTitleTv.setTypeface(themeTitleTv.typeface, Typeface.BOLD)
+        themeTitleTv.setPadding(0, 0, 0, dp(8))
+        page3Box.addView(themeTitleTv)
+
+        val themeRow = LinearLayout(context).apply { orientation = HORIZONTAL }
+        for (btn in listOf(themeAutoBtn, themeLightBtn, themeDarkBtn)) {
+            btn.layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(3); marginEnd = dp(3)
+            }
+            themeRow.addView(btn)
+        }
+        themeAutoBtn.setOnClickListener { onThemeChange("auto") }
+        themeLightBtn.setOnClickListener { onThemeChange("light") }
+        themeDarkBtn.setOnClickListener { onThemeChange("dark") }
+        page3Box.addView(themeRow)
+    }
+
+    fun setPage(i: Int) {
+        pageIndex = i.coerceIn(0, 2)
+        page1Box.visibility = if (pageIndex == 0) View.VISIBLE else View.GONE
+        page2Box.visibility = if (pageIndex == 1) View.VISIBLE else View.GONE
+        page3Box.visibility = if (pageIndex == 2) View.VISIBLE else View.GONE
         updateDots()
     }
 
-    fun setItems(list: List<RingStat>) {
-        items = list
-        if (index !in items.indices) index = 0
-        if (items.isNotEmpty()) applyStat(items[index])
+    fun bindData(
+        rings: List<RingStat>,
+        analytics: AnalyticsSummary,
+        palette: AppPalette,
+        lang: String,
+        themeMode: String
+    ) {
+        this.palette = palette
+        this.lang = lang
+        this.themeMode = themeMode
+        ringItems = rings
+
+        background = GradientDrawable().apply {
+            cornerRadius = dp(14).toFloat()
+            setColor(palette.soft)
+            setStroke(dp(1), palette.border)
+        }
+
+        ringGauge.setTrackColor(palette.track)
+        if (ringIndex !in ringItems.indices) ringIndex = 0
+        if (ringItems.isNotEmpty()) applyRing(ringItems[ringIndex])
+
+        val ringNames = if (lang == "en") listOf("24h", "Total", "Volume") else listOf("24 س", "الإجمالي", "الصوت")
+        ringBtns.forEachIndexed { idx, b -> b.text = ringNames[idx] }
+        styleRingButtons()
+
+        val scorePrefix = if (lang == "en") "AUDIT" else "تقييم"
+        scoreTv.text = "$scorePrefix ${analytics.safetyScore}/100"
+        scoreTv.setTextColor(analytics.verdictColor)
+
+        statusBadgeTv.text = analytics.verdictCode
+        statusBadgeTv.setTextColor(Color.WHITE)
+        statusBadgeTv.background = GradientDrawable().apply {
+            cornerRadius = dp(999).toFloat()
+            setColor(analytics.verdictColor)
+        }
+
+        metricsGrid.removeAllViews()
+        val rows = if (lang == "en") {
+            listOf(
+                "Safe Dose Ratio" to analytics.doseRatioText,
+                "Volume Delta (vs 60%)" to analytics.volDeltaText,
+                "Daily Average" to analytics.avgDailyText,
+                "Burn Rate" to analytics.burnRateText,
+                "Peak Load" to analytics.peakLabel,
+                "Violations" to analytics.overDaysText
+            )
+        } else {
+            listOf(
+                "نسبة الجرعة الآمنة" to analytics.doseRatioText,
+                "انحراف الصوت (عن 60%)" to analytics.volDeltaText,
+                "المتوسط اليومي" to analytics.avgDailyText,
+                "معدل الاستهلاك" to analytics.burnRateText,
+                "أعلى ذروة" to analytics.peakLabel,
+                "أيام التجاوز" to analytics.overDaysText
+            )
+        }
+        for ((k, v) in rows) {
+            val r = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(10).toFloat()
+                    setColor(palette.card)
+                    setStroke(dp(1), palette.border)
+                }
+                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(6)
+                }
+            }
+            val kt = TextView(context).apply {
+                text = k; textSize = 12f; setTextColor(palette.muted)
+                layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val vt = TextView(context).apply {
+                text = v; textSize = 12.5f; setTypeface(typeface, Typeface.BOLD); setTextColor(palette.text)
+            }
+            r.addView(kt); r.addView(vt)
+            metricsGrid.addView(r)
+        }
+
+        tipTv.text = analytics.harshReport
+        tipTv.setTextColor(palette.text)
+        tipTv.background = GradientDrawable().apply {
+            cornerRadius = dp(10).toFloat()
+            setColor(palette.card)
+            setStroke(dp(2), analytics.verdictColor)
+        }
+
+        langTitleTv.text = Strings.languageTitle(lang)
+        langTitleTv.setTextColor(palette.text)
+        themeTitleTv.text = Strings.themeTitle(lang)
+        themeTitleTv.setTextColor(palette.text)
+        themeAutoBtn.text = Strings.themeAuto(lang)
+        themeLightBtn.text = Strings.themeLight(lang)
+        themeDarkBtn.text = Strings.themeDark(lang)
+
+        styleChoice(langArBtn, lang == "ar")
+        styleChoice(langEnBtn, lang == "en")
+        styleChoice(themeAutoBtn, themeMode == "auto")
+        styleChoice(themeLightBtn, themeMode == "light")
+        styleChoice(themeDarkBtn, themeMode == "dark")
+
+        val labels = listOf(Strings.pageRings(lang), Strings.pageAnalytics(lang), Strings.pageSettings(lang))
+        dotLabels.forEachIndexed { idx, tv -> tv.text = labels[idx] }
         updateDots()
     }
 
-    fun setIndex(i: Int) {
-        if (items.isEmpty()) return
-        index = i.coerceIn(0, items.lastIndex)
-        applyStat(items[index])
-        updateDots()
+    private fun applyRing(s: RingStat) {
+        ringTitleTv.text = s.title
+        ringTitleTv.setTextColor(palette.text)
+        ringValueTv.text = s.summaryValue
+        ringValueTv.setTextColor(s.arcColor)
+        ringGauge.setStat(s)
     }
 
-    private fun applyStat(s: RingStat) {
-        titleTv.text = s.title
-        valueTv.text = s.summaryValue
-        valueTv.setTextColor(s.arcColor)
-        gauge.setStat(s)
+    private fun styleChoice(btn: Button, active: Boolean) {
+        btn.background = GradientDrawable().apply {
+            cornerRadius = dp(12).toFloat()
+            setColor(if (active) palette.accent else palette.card)
+            setStroke(dp(1), if (active) palette.accent else palette.border)
+        }
+        btn.setTextColor(if (active) Color.WHITE else palette.text)
+    }
+
+    private fun styleRingButtons() {
+        ringBtns.forEachIndexed { idx, b -> styleChoice(b, idx == ringIndex) }
     }
 
     private fun updateDots() {
         for (i in dots.indices) {
-            val active = i == index
+            val active = i == pageIndex
             dots[i].background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor(if (active) "#0F766E" else "#CBD5E1"))
+                setColor(if (active) palette.accent else palette.border)
             }
+            dotLabels[i].setTextColor(if (active) palette.accent else palette.muted)
+            dotLabels[i].setTypeface(dotLabels[i].typeface, if (active) Typeface.BOLD else Typeface.NORMAL)
         }
     }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
         gestureDetector.onTouchEvent(ev)
         when (ev.action) {
-            MotionEvent.ACTION_DOWN -> {
-                startX = ev.x
-                startY = ev.y
-                swiping = false
-            }
+            MotionEvent.ACTION_DOWN -> { startX = ev.x; startY = ev.y; swiping = false }
             MotionEvent.ACTION_MOVE -> {
                 val dx = Math.abs(ev.x - startX)
                 val dy = Math.abs(ev.y - startY)
@@ -731,9 +1107,7 @@ class StatsCarouselView(context: Context) : LinearLayout(context) {
                     return true
                 }
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                parent?.requestDisallowInterceptTouchEvent(false)
-            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> parent?.requestDisallowInterceptTouchEvent(false)
         }
         return super.onInterceptTouchEvent(ev)
     }
@@ -741,26 +1115,17 @@ class StatsCarouselView(context: Context) : LinearLayout(context) {
     override fun onTouchEvent(ev: MotionEvent): Boolean {
         gestureDetector.onTouchEvent(ev)
         when (ev.action) {
-            MotionEvent.ACTION_DOWN -> {
-                startX = ev.x
-                startY = ev.y
-                parent?.requestDisallowInterceptTouchEvent(true)
-                return true
-            }
+            MotionEvent.ACTION_DOWN -> { startX = ev.x; startY = ev.y; parent?.requestDisallowInterceptTouchEvent(true); return true }
             MotionEvent.ACTION_UP -> {
                 val dx = ev.x - startX
                 if (Math.abs(dx) > dp(28)) {
-                    if (dx < 0) setIndex((index + 1) % 3) else setIndex((index + 2) % 3)
+                    setPage(if (dx < 0) (pageIndex + 1) % 3 else (pageIndex + 2) % 3)
                 }
                 swiping = false
                 parent?.requestDisallowInterceptTouchEvent(false)
                 return true
             }
-            MotionEvent.ACTION_CANCEL -> {
-                swiping = false
-                parent?.requestDisallowInterceptTouchEvent(false)
-                return true
-            }
+            MotionEvent.ACTION_CANCEL -> { swiping = false; parent?.requestDisallowInterceptTouchEvent(false); return true }
         }
         return swiping || super.onTouchEvent(ev)
     }
@@ -771,21 +1136,31 @@ class StatsCarouselView(context: Context) : LinearLayout(context) {
 // ================================================================
 class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
+    private lateinit var rootScroll: ScrollView
+    private lateinit var root: LinearLayout
+    private lateinit var headerCard: LinearLayout
+    private lateinit var titleTv: TextView
     private lateinit var statusTv: TextView
     private lateinit var devicesBox: LinearLayout
+    private lateinit var chartCard: LinearLayout
+    private lateinit var rangeBox: LinearLayout
+    private lateinit var sepTv: TextView
     private lateinit var fromBtn: Button
     private lateinit var toBtn: Button
-    private lateinit var modeBtn: Button
-    private lateinit var carousel: StatsCarouselView
-    private lateinit var listTv: TextView
-    private lateinit var chartView: ChartView
     private lateinit var barBtn: Button
     private lateinit var lineBtn: Button
+    private lateinit var modeBtn: Button
+    private lateinit var chartView: ChartView
+    private lateinit var statsCard: LinearLayout
+    private lateinit var hub: ThreePageHubView
+    private lateinit var footer: LinearLayout
+    private lateinit var footerNoteTv: TextView
+    private lateinit var enableBtn: Button
 
     private var lastDevices = "__init__"
     private val dateFmt = SimpleDateFormat("yyyy/MM/dd", Locale.US)
     private val shortDayFmt = SimpleDateFormat("d/M", Locale.US)
-    private val monthFmt = SimpleDateFormat("MMM", Locale("ar"))
+    private val monthFmt = SimpleDateFormat("MMM", Locale.US)
 
     private val tick = object : Runnable {
         override fun run() {
@@ -796,14 +1171,14 @@ class MainActivity : Activity() {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-    private fun card(bgHex: String = "#FFFFFF", borderHex: String = "#E2E8F0"): LinearLayout =
+    private fun card(p: AppPalette, bg: Int = p.card, border: Int = p.border): LinearLayout =
         LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
             background = GradientDrawable().apply {
                 cornerRadius = dp(16).toFloat()
-                setColor(Color.parseColor(bgHex))
-                setStroke(dp(1), Color.parseColor(borderHex))
+                setColor(bg)
+                setStroke(dp(1), border)
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -811,69 +1186,61 @@ class MainActivity : Activity() {
             ).apply { bottomMargin = dp(12) }
         }
 
-    private fun tv(size: Float, bold: Boolean = false, colorHex: String = "#0F172A"): TextView =
+    private fun tv(size: Float, bold: Boolean = false, color: Int = Color.BLACK): TextView =
         TextView(this).apply {
             textSize = size
-            setTextColor(Color.parseColor(colorHex))
+            setTextColor(color)
             if (bold) setTypeface(typeface, Typeface.BOLD)
             textAlignment = View.TEXT_ALIGNMENT_VIEW_START
             setPadding(0, dp(3), 0, dp(3))
         }
 
-    private fun stylePillButton(btn: Button, active: Boolean) {
+    private fun stylePillButton(btn: Button, active: Boolean, p: AppPalette) {
         btn.background = GradientDrawable().apply {
             cornerRadius = dp(12).toFloat()
-            setColor(Color.parseColor(if (active) "#0F766E" else "#F1F5F9"))
-            setStroke(dp(1), Color.parseColor(if (active) "#0F766E" else "#CBD5E1"))
+            setColor(if (active) p.accent else p.soft)
+            setStroke(dp(1), if (active) p.accent else p.border)
         }
-        btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#0F172A"))
+        btn.setTextColor(if (active) Color.WHITE else p.text)
         btn.textSize = 13.5f
         btn.setPadding(dp(12), dp(10), dp(12), dp(10))
     }
 
-    private fun viewModeLabel(mode: String): String = when (mode) {
-        "weekly" -> "أسبوعي"
-        "monthly" -> "شهري"
-        "yearly" -> "سنوي"
-        else -> "يومي"
-    }
-
     private fun openModePicker() {
-        val dialog = android.app.Dialog(this, android.R.style.Theme_DeviceDefault_Light_Dialog_NoActionBar)
+        val lang = Store.lang(this)
+        val p = ThemeManager.resolve(this, Store.themeMode(this))
+        val dialog = Dialog(this, android.R.style.Theme_DeviceDefault_Light_Dialog_NoActionBar)
         val sheet = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(18), dp(20), dp(20))
             background = GradientDrawable().apply {
                 cornerRadius = dp(24).toFloat()
-                setColor(Color.WHITE)
+                setColor(p.card)
+                setStroke(dp(1), p.border)
             }
         }
-        sheet.addView(tv(18f, true, "#0F172A").apply {
-            text = "اختر نمط العرض"
+        sheet.addView(tv(18f, true, p.text).apply {
+            text = Strings.pickViewTitle(lang)
             setPadding(0, 0, 0, dp(10))
         })
 
-        val options = listOf(
-            "daily" to "يومي (ساعة بساعة)",
-            "weekly" to "أسبوعي (آخر 7 أيام)",
-            "monthly" to "شهري (آخر 30 يوماً)",
-            "yearly" to "سنوي (آخر 12 شهراً)"
-        )
+        val options = listOf("daily", "weekly", "monthly", "yearly")
         val today = Store.todayStart()
         val current = Store.viewMode(this)
 
-        for ((key, label) in options) {
+        for (key in options) {
             val isSelected = key == current
+            val label = Strings.modeName(lang, key)
             sheet.addView(Button(this).apply {
                 text = if (isSelected) "✓  $label" else label
                 textAlignment = View.TEXT_ALIGNMENT_VIEW_START
                 setPadding(dp(16), dp(13), dp(16), dp(13))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(14).toFloat()
-                    setColor(Color.parseColor(if (isSelected) "#ECFDF5" else "#F8FAFC"))
-                    setStroke(dp(1), Color.parseColor(if (isSelected) "#0F766E" else "#E2E8F0"))
+                    setColor(if (isSelected) p.accentSoft else p.soft)
+                    setStroke(dp(1), if (isSelected) p.accent else p.border)
                 }
-                setTextColor(Color.parseColor(if (isSelected) "#0F766E" else "#0F172A"))
+                setTextColor(if (isSelected) p.accent else p.text)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
@@ -898,10 +1265,7 @@ class MainActivity : Activity() {
         dialog.setContentView(sheet)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.window?.setGravity(Gravity.BOTTOM)
-        dialog.window?.setLayout(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        )
+        dialog.window?.setLayout(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         dialog.show()
     }
 
@@ -917,11 +1281,8 @@ class MainActivity : Activity() {
                 }.timeInMillis
                 val startMs = Store.rangeStartDay(this)
                 val endMs = Store.rangeEndDay(this)
-                if (isStart) {
-                    Store.setRange(this, picked, maxOf(picked, endMs))
-                } else {
-                    Store.setRange(this, minOf(startMs, picked), picked)
-                }
+                if (isStart) Store.setRange(this, picked, maxOf(picked, endMs))
+                else Store.setRange(this, minOf(startMs, picked), picked)
                 refresh()
             },
             cal.get(Calendar.YEAR),
@@ -931,32 +1292,42 @@ class MainActivity : Activity() {
     }
 
     private fun usageColor(hoursRatioOfDay: Float): Int = when {
-        hoursRatioOfDay >= 0.16f -> Color.parseColor("#DC2626") // أعلى من ~3.8 س/يوم (أحمر)
-        hoursRatioOfDay >= 0.08f -> Color.parseColor("#2563EB") // قريب من الحد (~2 س/يوم - أزرق)
-        else -> Color.parseColor("#16A34A")                      // آمن (أخضر)
+        hoursRatioOfDay >= 0.16f -> Color.parseColor("#DC2626")
+        hoursRatioOfDay >= 0.08f -> Color.parseColor("#2563EB")
+        else -> Color.parseColor("#16A34A")
     }
 
     private fun volumeColor(avgVol: Int): Int = when {
-        avgVol >= 75 -> Color.parseColor("#DC2626") // خطر (أحمر)
-        avgVol >= 60 -> Color.parseColor("#2563EB") // اقتراب من الخطر (أزرق)
-        else -> Color.parseColor("#16A34A")         // آمن (أخضر)
+        avgVol >= 75 -> Color.parseColor("#DC2626")
+        avgVol >= 60 -> Color.parseColor("#2563EB")
+        else -> Color.parseColor("#16A34A")
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Store.installDayStart(this)
-        window.decorView.layoutDirection = View.LAYOUT_DIRECTION_RTL
+        buildUi()
+        ensurePermissionsAndStart()
+    }
 
-        val root = LinearLayout(this).apply {
+    private fun buildUi() {
+        val lang = Store.lang(this)
+        val themeMode = Store.themeMode(this)
+        val p = ThemeManager.resolve(this, themeMode)
+
+        window.decorView.layoutDirection =
+            if (lang == "en") View.LAYOUT_DIRECTION_LTR else View.LAYOUT_DIRECTION_RTL
+
+        root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#F8FAFC"))
+            setBackgroundColor(p.bg)
             setPadding(dp(16), dp(28), dp(16), dp(28))
         }
 
-        // العنوان + الحالة
-        val headerCard = card("#FFFFFF")
-        headerCard.addView(tv(24f, true).apply { text = "EarTime" })
-        statusTv = tv(14.5f, colorHex = "#334155").also { headerCard.addView(it) }
+        headerCard = card(p)
+        titleTv = tv(24f, true, p.text).apply { text = Strings.appTitle(lang) }
+        headerCard.addView(titleTv)
+        statusTv = tv(14.5f, color = p.muted).also { headerCard.addView(it) }
         devicesBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(6), 0, 0)
@@ -964,15 +1335,14 @@ class MainActivity : Activity() {
         headerCard.addView(devicesBox)
         root.addView(headerCard)
 
-        // بطاقة اختيار النطاق (من ← إلى) + خانة العرض العصرية + المخطط
-        val chartCard = card("#FFFFFF")
-        val rangeBox = LinearLayout(this).apply {
+        chartCard = card(p)
+        rangeBox = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
-                setColor(Color.parseColor("#F1F5F9"))
-                setStroke(dp(1), Color.parseColor("#CBD5E1"))
+                setColor(p.soft)
+                setStroke(dp(1), p.border)
             }
             setPadding(dp(8), dp(6), dp(8), dp(6))
         }
@@ -980,17 +1350,15 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener { pickDate(true) }
         }
-        val sepTv = tv(15f, true, "#475569").apply {
-            text = " ← "
+        sepTv = tv(15f, true, p.muted).apply {
+            text = if (lang == "en") " → " else " ← "
             setPadding(dp(6), 0, dp(6), 0)
         }
         toBtn = Button(this).apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener { pickDate(false) }
         }
-        rangeBox.addView(fromBtn)
-        rangeBox.addView(sepTv)
-        rangeBox.addView(toBtn)
+        rangeBox.addView(fromBtn); rangeBox.addView(sepTv); rangeBox.addView(toBtn)
         chartCard.addView(rangeBox)
 
         val toggleRow = LinearLayout(this).apply {
@@ -998,27 +1366,16 @@ class MainActivity : Activity() {
             setPadding(0, dp(10), 0, dp(6))
         }
         barBtn = Button(this).apply {
-            text = "أعمدة"
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(6)
-            }
-            setOnClickListener {
-                Store.setChartType(this@MainActivity, "bar")
-                refresh()
-            }
+            text = Strings.bars(lang)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+            setOnClickListener { Store.setChartType(this@MainActivity, "bar"); refresh() }
         }
         lineBtn = Button(this).apply {
-            text = "منحنى"
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(6)
-            }
-            setOnClickListener {
-                Store.setChartType(this@MainActivity, "line")
-                refresh()
-            }
+            text = Strings.line(lang)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(6) }
+            setOnClickListener { Store.setChartType(this@MainActivity, "line"); refresh() }
         }
-        toggleRow.addView(barBtn)
-        toggleRow.addView(lineBtn)
+        toggleRow.addView(barBtn); toggleRow.addView(lineBtn)
         chartCard.addView(toggleRow)
 
         modeBtn = Button(this).apply {
@@ -1026,70 +1383,76 @@ class MainActivity : Activity() {
             setPadding(dp(16), dp(12), dp(16), dp(12))
             background = GradientDrawable().apply {
                 cornerRadius = dp(14).toFloat()
-                setColor(Color.parseColor("#ECFDF5"))
-                setStroke(dp(1), Color.parseColor("#0F766E"))
+                setColor(p.accentSoft)
+                setStroke(dp(1), p.accent)
             }
-            setTextColor(Color.parseColor("#0F766E"))
+            setTextColor(p.accent)
             textSize = 14.5f
             setTypeface(typeface, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(4); bottomMargin = dp(6) }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(4); bottomMargin = dp(6) }
             setOnClickListener { openModePicker() }
         }
         chartCard.addView(modeBtn)
 
-        chartView = ChartView(this)
+        chartView = ChartView(this).apply { applyPalette(p) }
         chartCard.addView(HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             addView(chartView)
         })
         root.addView(chartCard)
 
-        // بطاقة الدوائر الثلاث (السحب في كامل المربع الكبير)
-        val statsCard = card("#FFFFFF")
-        carousel = StatsCarouselView(this).also { statsCard.addView(it) }
-        listTv = tv(13.5f, colorHex = "#334155").also {
-            it.setLineSpacing(dp(5).toFloat(), 1f)
-            it.setPadding(0, dp(10), 0, 0)
-            statsCard.addView(it)
-        }
+        statsCard = card(p)
+        hub = ThreePageHubView(
+            this,
+            onLangChange = { newLang ->
+                Store.setLang(this, newLang)
+                lastDevices = "__init__"
+                buildUi()
+                refresh()
+            },
+            onThemeChange = { newTheme ->
+                Store.setThemeMode(this, newTheme)
+                lastDevices = "__init__"
+                buildUi()
+                refresh()
+            }
+        )
+        statsCard.addView(hub)
         root.addView(statsCard)
 
-        // ملاحظة وزر التفعيل
-        val footer = card("#F1F5F9", "#CBD5E1")
-        footer.addView(tv(11.5f, colorHex = "#64748B").apply {
-            text = "يُحسب وقت اتصال السماعة بالهاتف. الألوان: أخضر (آمن)، أزرق (اقتراب من الحد)، أحمر (تجاوز الحد الموصى به)."
-        })
-        footer.addView(Button(this).apply {
-            text = "تفعيل / تحديث التتبع"
+        footer = card(p, bg = p.soft, border = p.border)
+        footerNoteTv = tv(11.5f, color = p.muted).apply { text = Strings.legendNote(lang) }
+        footer.addView(footerNoteTv)
+        enableBtn = Button(this).apply {
+            text = Strings.enableTracking(lang)
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
-                setColor(Color.parseColor("#0F766E"))
+                setColor(p.accent)
             }
             setTextColor(Color.WHITE)
             setOnClickListener { ensurePermissionsAndStart("RECHECK") }
-        })
+        }
+        footer.addView(enableBtn)
         root.addView(footer)
 
-        setContentView(ScrollView(this).apply { addView(root) })
-        ensurePermissionsAndStart()
+        rootScroll = ScrollView(this).apply {
+            setBackgroundColor(p.bg)
+            addView(root)
+        }
+        setContentView(rootScroll)
+        refresh()
     }
 
     private fun ensurePermissionsAndStart(action: String? = null) {
         val needed = ArrayList<String>()
         if (Build.VERSION.SDK_INT >= 31) needed.add(Manifest.permission.BLUETOOTH_CONNECT)
         if (Build.VERSION.SDK_INT >= 33) needed.add(Manifest.permission.POST_NOTIFICATIONS)
-        val missing = needed.filter {
-            checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
-        }
+        val missing = needed.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isEmpty()) startTracking(action) else requestPermissions(missing.toTypedArray(), 1)
     }
 
-    override fun onRequestPermissionsResult(
-        requestCode: Int, permissions: Array<out String>, grantResults: IntArray
-    ) {
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         startTracking()
     }
@@ -1115,30 +1478,33 @@ class MainActivity : Activity() {
         super.onPause()
     }
 
-    private fun fmt(ms: Long): String {
-        if (ms < 60_000) return "${ms / 1000} ث"
+    private fun fmt(ms: Long, lang: String): String {
+        if (ms < 60_000) return if (lang == "en") "${ms / 1000}s" else "${ms / 1000} ث"
         val m = ms / 60_000
-        return "${m / 60} س ${m % 60} د"
+        return if (lang == "en") "${m / 60}h ${m % 60}m" else "${m / 60} س ${m % 60} د"
     }
 
-    private fun fmtHoursShort(ms: Long): String {
+    private fun fmtHoursShort(ms: Long, lang: String): String {
         val h = ms / 3_600_000.0
-        return if (h < 10.0) String.format(Locale.US, "%.1f س", h) else "${h.toInt()} س"
+        val unit = if (lang == "en") "h" else "س"
+        return if (h < 10.0) String.format(Locale.US, "%.1f %s", h, unit) else "${h.toInt()} $unit"
     }
 
-    private fun rebuildDevices(devs: String) {
+    private fun rebuildDevices(devs: String, lang: String, p: AppPalette) {
         devicesBox.removeAllViews()
         if (devs.isBlank()) {
-            devicesBox.addView(tv(13f, colorHex = "#64748B").apply { text = "لا توجد أجهزة متصلة حالياً" })
+            devicesBox.addView(tv(13f, color = p.muted).apply { text = Strings.noDevices(lang) })
             return
         }
         for (line in devs.split("\n")) {
-            val p = line.split("|")
-            if (p.size < 3) continue
-            val address = p[0]
-            val cat = p[2]
+            val parts = line.split("|")
+            if (parts.size < 3) continue
+            val address = parts[0]
+            val cat = parts[2]
             devicesBox.addView(Button(this).apply {
-                text = "${p[1]} — ${catLabel(cat)} (تبديل التصنيف)"
+                text = if (lang == "en") "${parts[1]} — ${catLabel(cat, lang)} (Switch)"
+                else "${parts[1]} — ${catLabel(cat, lang)} (تبديل التصنيف)"
+                stylePillButton(this, false, p)
                 setOnClickListener {
                     Store.setForce(this@MainActivity, address, if (cat == "headphones") 0 else 1)
                     startTracking("RECHECK")
@@ -1148,42 +1514,46 @@ class MainActivity : Activity() {
     }
 
     private fun refresh() {
+        val lang = Store.lang(this)
+        val themeMode = Store.themeMode(this)
+        val p = ThemeManager.resolve(this, themeMode)
         val open = Store.openStart(this)
         val now = System.currentTimeMillis()
-        var st = Store.statusText(this).ifBlank { "جارٍ التحقق من البلوتوث…" }
-        if (open > 0) st += "\nمدة الجلسة الحالية: ${fmt(now - open)}"
+
+        var st = Store.statusText(this).ifBlank { if (lang == "en") "Checking Bluetooth…" else "جارٍ التحقق من البلوتوث…" }
+        if (open > 0) st += "\n${Strings.activeSession(lang)}: ${fmt(now - open, lang)}"
         statusTv.text = st
 
         val devs = Store.devices(this)
         if (devs != lastDevices) {
             lastDevices = devs
-            rebuildDevices(devs)
+            rebuildDevices(devs, lang, p)
         }
 
         val startDay = Store.rangeStartDay(this)
         val endDay = Store.rangeEndDay(this)
-        fromBtn.text = "من: ${dateFmt.format(Date(startDay))}"
-        toBtn.text = "إلى: ${dateFmt.format(Date(endDay))}"
-        stylePillButton(fromBtn, false)
-        stylePillButton(toBtn, false)
-
-        val viewMode = Store.viewMode(this)
-        modeBtn.text = "العرض: ${viewModeLabel(viewMode)}  ▾"
+        fromBtn.text = "${Strings.fromLabel(lang)}: ${dateFmt.format(Date(startDay))}"
+        toBtn.text = "${Strings.toLabel(lang)}: ${dateFmt.format(Date(endDay))}"
+        stylePillButton(fromBtn, false, p)
+        stylePillButton(toBtn, false, p)
 
         val chartType = Store.chartType(this)
-        stylePillButton(barBtn, chartType == "bar")
-        stylePillButton(lineBtn, chartType == "line")
+        stylePillButton(barBtn, chartType == "bar", p)
+        stylePillButton(lineBtn, chartType == "line", p)
+        modeBtn.text = "${Strings.viewPrefix(lang)}: ${Strings.modeName(lang, Store.viewMode(this))}  ▾"
 
         val list = Store.sessions(this)
         val dayCount = (((endDay - startDay) / 86_400_000L).toInt() + 1).coerceAtLeast(1)
 
         val points = ArrayList<ChartPoint>()
-        val lines = StringBuilder()
         var totalMs = 0L
         var volSum = 0L
         var volCnt = 0L
+        var peakMs = -1L
+        var peakLabel = "—"
+        var overDays = 0
 
-        if (viewMode == "daily" && dayCount == 1) {
+        if (Store.viewMode(this) == "daily" && dayCount == 1) {
             val v = Store.volume(this, startDay)
             volSum = v[0]; volCnt = v[1]
             for (h in 0..23) {
@@ -1191,9 +1561,8 @@ class MainActivity : Activity() {
                 val to = from + 3_600_000L
                 val t = Store.total(list, from, to)
                 totalMs += t
-                val lbl = "$h"
-                points.add(ChartPoint(lbl, t, fmt(t)))
-                if (t > 0L) lines.append("$lbl:00 — ${fmt(t)}\n")
+                if (t > peakMs) { peakMs = t; peakLabel = "$h:00" }
+                points.add(ChartPoint("$h", t, fmt(t, lang)))
             }
         } else if (dayCount <= 90) {
             for (i in 0 until dayCount) {
@@ -1203,16 +1572,13 @@ class MainActivity : Activity() {
                 val v = Store.volume(this, from)
                 totalMs += t
                 volSum += v[0]; volCnt += v[1]
+                if (t >= 3_600_000L * 4) overDays++
                 val lbl = shortDayFmt.format(Date(from))
-                points.add(ChartPoint(lbl, t, fmt(t)))
-                val volTxt = if (v[1] > 0) " • صوت ${v[0] / v[1]}%" else ""
-                lines.append("${dateFmt.format(Date(from))} — ${fmt(t)}$volTxt\n")
+                if (t > peakMs) { peakMs = t; peakLabel = lbl }
+                points.add(ChartPoint(lbl, t, fmt(t, lang)))
             }
         } else {
-            val cur = Calendar.getInstance().apply {
-                timeInMillis = startDay
-                set(Calendar.DAY_OF_MONTH, 1)
-            }
+            val cur = Calendar.getInstance().apply { timeInMillis = startDay; set(Calendar.DAY_OF_MONTH, 1) }
             val endCal = Calendar.getInstance().apply { timeInMillis = endDay }
             while (!cur.after(endCal)) {
                 val mStart = cur.timeInMillis
@@ -1222,15 +1588,14 @@ class MainActivity : Activity() {
                 val t = Store.total(list, from, to)
                 totalMs += t
                 val lbl = monthFmt.format(Date(mStart))
-                points.add(ChartPoint(lbl, t, fmt(t)))
-                lines.append("$lbl ${cur.get(Calendar.YEAR)} — ${fmt(t)}\n")
+                if (t > peakMs) { peakMs = t; peakLabel = lbl }
+                points.add(ChartPoint(lbl, t, fmt(t, lang)))
                 cur.add(Calendar.MONTH, 1)
             }
         }
 
         chartView.setData(points, chartType)
 
-        // السقف التراكمي منذ يوم التحميل (24 س لليوم الأول، 48 س للثاني، وهكذا)
         val daysSinceInstall = (((Store.todayStart() - Store.installDayStart(this)) / 86_400_000L).toInt() + 1)
             .coerceAtLeast(1)
         val capHoursSinceInstall = daysSinceInstall * 24L
@@ -1241,27 +1606,96 @@ class MainActivity : Activity() {
         val avgVol = if (volCnt > 0) (volSum / volCnt).toInt() else 0
         val volFrac = (avgVol / 100f).coerceIn(0f, 1f)
 
-        val dayStat = RingStat(
-            title = "اليوم (24 ساعة)",
-            summaryValue = "${fmtHoursShort(totalMs)} / ${dayCount * 24} س",
-            fraction = avgRatio,
-            arcColor = usageColor(avgRatio)
+        val unit = if (lang == "en") "h" else "س"
+        val rings = listOf(
+            RingStat(
+                title = Strings.ringTodayTitle(lang),
+                summaryValue = "${fmtHoursShort(totalMs, lang)} / ${dayCount * 24} $unit",
+                fraction = avgRatio,
+                arcColor = usageColor(avgRatio)
+            ),
+            RingStat(
+                title = Strings.ringTotalTitle(lang),
+                summaryValue = "${fmtHoursShort(sinceInstallMs, lang)} / $capHoursSinceInstall $unit",
+                fraction = totalFrac,
+                arcColor = usageColor(sinceInstallMs.toFloat() / (daysSinceInstall * 86_400_000L))
+            ),
+            RingStat(
+                title = Strings.ringVolTitle(lang),
+                summaryValue = if (volCnt > 0) "$avgVol% / 100%" else "— / 100%",
+                fraction = volFrac,
+                arcColor = volumeColor(avgVol)
+            )
         )
-        val totalStat = RingStat(
-            title = "الإجمالي منذ التحميل",
-            summaryValue = "${fmtHoursShort(sinceInstallMs)} من $capHoursSinceInstall س",
-            fraction = totalFrac,
-            arcColor = usageColor(sinceInstallMs.toFloat() / (daysSinceInstall * 86_400_000L))
-        )
-        val volStat = RingStat(
-            title = "متوسط الصوت",
-            summaryValue = if (volCnt > 0) "$avgVol% / 100%" else "— / 100%",
-            fraction = volFrac,
-            arcColor = volumeColor(avgVol)
-        )
-        carousel.setItems(listOf(dayStat, totalStat, volStat))
 
-        val body = lines.toString().trim().ifEmpty { "لا توجد جلسات مسجلة في هذا النطاق." }
-        if (listTv.text.toString() != body) listTv.text = body
+        val safeBudgetMs = dayCount * 2L * 3_600_000L
+        val doseRatioPct = if (safeBudgetMs > 0L) ((totalMs * 100.0) / safeBudgetMs).toInt() else 0
+        val avgDailyMs = totalMs / dayCount
+        val burnHoursPerDay = avgDailyMs / 3_600_000.0
+
+        val volPenalty = when {
+            volCnt == 0L -> 0
+            avgVol >= 85 -> 55
+            avgVol >= 75 -> 40
+            avgVol >= 65 -> 25
+            avgVol >= 60 -> 12
+            else -> 0
+        }
+        val dosePenalty = when {
+            doseRatioPct >= 200 -> 40
+            doseRatioPct >= 150 -> 30
+            doseRatioPct >= 100 -> 18
+            doseRatioPct >= 75 -> 8
+            else -> 0
+        }
+        val violationPenalty = (overDays * 10).coerceAtMost(20)
+        val score = (100 - volPenalty - dosePenalty - violationPenalty).coerceIn(0, 100)
+
+        val verdictColor = when {
+            score < 35 || avgVol >= 85 -> Color.parseColor("#DC2626")
+            score < 65 || avgVol >= 70 -> Color.parseColor("#D97706")
+            score < 85 -> Color.parseColor("#2563EB")
+            else -> Color.parseColor("#16A34A")
+        }
+        val verdictCode = when {
+            score < 35 || avgVol >= 85 -> if (lang == "en") "CRITICAL" else "حرج جداً"
+            score < 65 || avgVol >= 70 -> if (lang == "en") "SEVERE" else "إنذار شديد"
+            score < 85 -> if (lang == "en") "BORDERLINE" else "على الحافة"
+            else -> if (lang == "en") "DISCIPLINED" else "منضبط"
+        }
+
+        val volDelta = if (volCnt > 0) avgVol - 60 else 0
+        val volDeltaText = if (volCnt > 0) {
+            if (volDelta >= 0) "+$volDelta%" else "$volDelta%"
+        } else "N/A"
+
+        val harshReport = if (lang == "en") {
+            val volNote = if (volCnt == 0L) "No volume samples recorded."
+            else if (avgVol >= 75) "Volume ($avgVol%) is in the danger zone (-$volPenalty pts)."
+            else "Volume ($avgVol%) penalty: -$volPenalty pts."
+            val doseNote = "Dose at $doseRatioPct% of 2h/day budget (-$dosePenalty pts)."
+            "$volNote $doseNote Violations: -$violationPenalty pts."
+        } else {
+            val volNote = if (volCnt == 0L) "لا توجد عينات صوت مسجلة."
+            else if (avgVol >= 75) "الصوت ($avgVol%) في منطقة الخطر السمعي (خصم $volPenalty نقطة)."
+            else "أثر الصوت ($avgVol%): خصم $volPenalty نقطة."
+            val doseNote = "الجرعة $doseRatioPct% من سقف 2 س/يوم (خصم $dosePenalty نقطة)."
+            "$volNote $doseNote أيام التجاوز: خصم $violationPenalty نقطة."
+        }
+
+        val analytics = AnalyticsSummary(
+            safetyScore = score,
+            verdictCode = verdictCode,
+            verdictColor = verdictColor,
+            doseRatioText = "$doseRatioPct%",
+            volDeltaText = volDeltaText,
+            peakLabel = if (peakMs > 0L) "$peakLabel (${fmt(peakMs, lang)})" else "—",
+            avgDailyText = fmt(avgDailyMs, lang),
+            overDaysText = "$overDays / $dayCount",
+            burnRateText = String.format(Locale.US, "%.2f %s/d", burnHoursPerDay, unit),
+            harshReport = harshReport
+        )
+
+        hub.bindData(rings, analytics, p, lang, themeMode)
     }
 }
